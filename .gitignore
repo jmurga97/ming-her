@@ -9,4 +9,5 @@ dist/
 .dev.vars.*
 worker-configuration.d.ts
 apps/web/src/app/route-tree.gen.ts
+apps/web/.tanstack/
 .DS_Store

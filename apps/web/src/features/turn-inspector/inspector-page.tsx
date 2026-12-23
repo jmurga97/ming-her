@@ -12,8 +12,6 @@ import { agentLine, turnName } from "./jev";
 import type { Turn } from "./jev";
 import type { LiveData } from "~/lib/trpc";
 
-import "./turn-inspector.css";
-
 const NARROW = "(max-width: 56rem)";
 
 type Conversation = LiveData["conversations"][number];
@@ -171,6 +169,7 @@ export function InspectorPage() {
             <div className="ming-stack ming-stack--tight">
               <p className="ming-eyebrow">Her · Fase 1</p>
               <strong>Conversaciones</strong>
+              <a href="/voz">Mesa de supervisión de voz</a>
             </div>
           }
           items={(data?.conversations ?? []).map((item) => ({

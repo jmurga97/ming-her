@@ -1,8 +1,10 @@
+import { fixed } from "~/shared/decision-values";
+
 import type { LiveData } from "~/lib/trpc";
+import type { Option, Step } from "~/shared/decision-values";
 
 export type Turn = LiveData["turns"][number];
 export type Thresholds = LiveData["thresholds"];
-export type Option = { id: string; label: string; probability: number };
 
 type RawAnswer = { probabilities?: Record<string, unknown>; legend?: Record<string, unknown>; score?: unknown };
 type Raw = { model?: unknown; answers?: Record<string, RawAnswer>; usage?: { output_tokens?: unknown } };
@@ -32,18 +34,6 @@ export function outputTokens(turn: Turn): number | null {
   const tokens = raw(turn)?.usage?.output_tokens;
   return typeof tokens === "number" ? tokens : null;
 }
-
-export function fixed(value: number | null | undefined): string {
-  return value === null || value === undefined ? "–" : value.toFixed(2);
-}
-
-export type Step = {
-  id: string;
-  label: string;
-  note: string;
-  // hit: this step changed the reply · pass: evaluated, let the turn through · off: not reached.
-  status: "hit" | "pass" | "off";
-};
 
 type Context = { turn: Turn; thresholds: Thresholds; judged: boolean; routed: boolean };
 

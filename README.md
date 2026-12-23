@@ -1,6 +1,15 @@
 # ming-her
 
-Scaffolding local para la futura demo, basado en el monorepo de Qmenut.
+Prueba de concepto de atención telefónica automatizada (nombre de producto provisional: Minger), basada en el monorepo de Qmenut. Un modelo de decisión clasifica cada turno y una política escrita en código elige qué hacer.
+
+Documentación:
+
+- [Índice de producto y notas técnicas](docs/README.md)
+- [POC 2 de voz](docs/POC/README.md): plan, contratos, política y pruebas
+- [Tu primera llamada al 7000](docs/POC/primera-llamada.md)
+- [Soporte a clínicas y línea interna (ACM)](docs/POC/acm.md)
+- [Centralita Asterisk](infra/asterisk/README.md)
+- [Glosario del dominio](CONTEXT.md)
 
 ## Arrancar
 
@@ -11,19 +20,30 @@ bun install
 bun run dev
 ```
 
-Abre http://127.0.0.1:5180. La página comprueba la conexión completa con la API y D1 mediante tRPC y Drizzle.
+Abre http://127.0.0.1:5180. `/` es el inspector de turnos (fase 1) y `/voz` la mesa de supervisión de llamadas.
 La API se ejecuta en http://127.0.0.1:8791; Vite redirige `/trpc` hacia ella. Se usan puertos diferentes a Qmenut.
-No hacen falta cuenta de Cloudflare, credenciales, autenticación ni servicios externos.
+Antes de arrancar, aplica las migraciones con `bun run db:migrate:local` y crea `apps/api/.dev.vars`. El binding de Workers AI se ejecuta en Cloudflare también en desarrollo, así que Wrangler necesita una sesión de Cloudflare (`wrangler login`).
+
+| Variable de `apps/api/.dev.vars`                       | Para qué                                                     |
+| ------------------------------------------------------ | ------------------------------------------------------------ |
+| `JEV_API_KEY`                                          | Jev (TypeSafe)                                               |
+| `LLM_SECRET`                                           | Autentica al Custom LLM de ElevenLabs                        |
+| `VOICE_SECRET`                                         | Protege `/voice/*`; la línea interna no consulta nada sin él |
+| `BRAIN_URL`, `BRAIN_CLINIC_TOKEN`, `BRAIN_STAFF_TOKEN` | Ming Brain, para las líneas de [ACM](docs/POC/acm.md)        |
+
+Las llamadas reales necesitan además Docker y `.env.voice` (copia de `.env.example`).
 
 ## Estructura
 
 - `apps/web`: React 19 + Vite, rutas por archivos con TanStack Router y consultas con TanStack Query + tRPC.
-- `apps/api`: Cloudflare Worker local, API tRPC pública y binding D1 `DB`.
+- `apps/api`: Cloudflare Worker local, API tRPC, endpoint de ElevenLabs, control de voz (`src/voice`), bindings D1 `DB` y Workers AI `AI`.
+- `apps/voice`: proceso de medios en Python (Pipecat + Asterisk ARI).
+- `infra/asterisk` y `compose.yaml`: centralita local.
 - `packages/db`: cliente Drizzle y directorio de esquemas compartidos.
 - `apps/web/scripts/smoke.ts`: comprobación de la conexión a través del proxy web.
 
 El contrato de la API se comparte por tipos mediante `@ming-her/api/router`. No se incluye código del servidor en el navegador.
-La web tiene la base SPA del admin de Qmenut; no incluye todavía pantallas de la demo ni paquetes de autenticación o permisos.
+La web tiene la base SPA del admin de Qmenut; no incluye paquetes de autenticación ni permisos.
 
 ## Bloque de decisiones (fase 1)
 
@@ -36,13 +56,13 @@ bun run --cwd apps/api check:policy   # política sin red
 bun run --cwd apps/api scenarios      # escenarios contra Jev; requiere bun run dev
 ```
 
-## Crear el primer esquema
+## Cambiar el esquema
 
-El esquema empieza vacío. Añade las tablas SQLite en `packages/db/src/schema/` y expórtalas desde `index.ts`.
+Añade las tablas SQLite en `packages/db/src/schema/` y expórtalas desde `index.ts`.
 Después ejecuta:
 
 ```sh
-bun run db:generate --name initial
+bun run db:generate --name <nombre>
 bun run db:migrate:local
 ```
 
@@ -58,7 +78,11 @@ bun run build
 bun run check
 bun run lint
 bun run smoke # Con bun run dev ejecutándose en otra terminal
+bun run --cwd apps/api check:policy
+bun run --cwd apps/api check:voice
 ```
+
+Las pruebas de `apps/voice` están en [pruebas y medición](docs/POC/pruebas-y-medicion.md).
 
 `check` genera antes los tipos del Worker y el árbol de rutas para funcionar desde una instalación limpia.
 

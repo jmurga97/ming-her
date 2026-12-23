@@ -15,6 +15,13 @@
       "when": 1790979133639,
       "tag": "0001_receptionist_last_said",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796814771131,
+      "tag": "0002_voice_calls",
+      "breakpoints": true
     }
   ]
 }

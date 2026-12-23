@@ -1,0 +1,50 @@
+.voice-desk p {
+  margin-block: 0;
+}
+.voice-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: var(--ming-space-4);
+  padding-block: var(--ming-space-4);
+  margin: 0;
+  border-block: 1px solid var(--border);
+}
+.voice-facts dt {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+}
+.voice-facts dd {
+  margin: var(--ming-space-1) 0 0;
+}
+.voice-desk pre {
+  max-width: var(--ming-page-narrow);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.voice-link {
+  color: var(--ming-link);
+}
+.voice-tabs {
+  display: flex;
+  gap: var(--ming-space-4);
+  border-block-end: 1px solid var(--border);
+}
+.voice-tabs button {
+  padding: var(--ming-space-2) 0;
+  border: 0;
+  border-block-end: 2px solid transparent;
+  background: none;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.voice-tabs button[aria-selected="true"] {
+  border-color: var(--foreground);
+  color: var(--foreground);
+}
+.voice-tabs button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}

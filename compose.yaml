@@ -1,0 +1,39 @@
+services:
+  asterisk:
+    build: ./infra/asterisk
+    environment:
+      PBX_LAN_IP: ${PBX_LAN_IP:?Set the host Wi-Fi IPv4 address}
+      ARI_PASSWORD: ${ARI_PASSWORD:?Set a local ARI password}
+      SIP_CALLER_PASSWORD: ${SIP_CALLER_PASSWORD:?Set the password for 1001}
+      SIP_REVIEWER_PASSWORD: ${SIP_REVIEWER_PASSWORD:?Set the password for 1002}
+      SIP_SALES_PASSWORD: ${SIP_SALES_PASSWORD:?Set the password for 1003}
+      SALES_DIAL_STRING: ${SALES_DIAL_STRING:-PJSIP/1003}
+    ports:
+      - "${PBX_LAN_IP}:5060:5060/udp"
+      - "${PBX_LAN_IP}:10000-10019:10000-10019/udp"
+      - "127.0.0.1:8088:8088/tcp"
+    healthcheck:
+      test: ["CMD", "asterisk", "-rx", "core waitfullybooted"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  voice:
+    build: ./apps/voice
+    network_mode: host
+    depends_on:
+      asterisk:
+        condition: service_healthy
+    environment:
+      ARI_URL: http://${VOICE_HOST:-127.0.0.1}:8088/ari
+      ARI_USERNAME: ming
+      ARI_PASSWORD: ${ARI_PASSWORD}
+      CONTROL_URL: http://${VOICE_HOST:-127.0.0.1}:8791
+      VOICE_SECRET: ${VOICE_SECRET:-}
+      SUPERVISOR_ENDPOINT: PJSIP/1002
+      SALES_ENDPOINT: Local/sales@ming-transfer/n
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
+      DEEPGRAM_VOICE: ${DEEPGRAM_VOICE:-}
+      DEEPGRAM_STT: ${DEEPGRAM_STT:-}
+      ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      ELEVENLABS_VOICE_ID: ${ELEVENLABS_VOICE_ID:-}

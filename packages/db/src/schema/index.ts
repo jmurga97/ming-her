@@ -32,3 +32,5 @@ export const turns = sqliteTable(
   },
   (table) => [uniqueIndex("turns_conversation_turn").on(table.conversationId, table.turnIndex)],
 );
+
+export * from "./voice";

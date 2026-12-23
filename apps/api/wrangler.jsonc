@@ -5,7 +5,15 @@
   "compatibility_date": "2026-06-16",
   "compatibility_flags": ["nodejs_compat"],
   // Local values go in apps/api/.dev.vars (git-ignored).
-  "secrets": { "required": ["JEV_API_KEY", "LLM_SECRET"] },
+  // Decides every voice turn: jev, clef, clef-flash or clef-2. `bun run compare` measures them on the same turns.
+  "vars": { "DECISION_MODEL": "clef-2" },
+  // Wrangler drops anything in .dev.vars that is not listed here. The last four are for the ACM lines: without
+  // them development only warns, and those lines say they cannot look things up.
+  "secrets": {
+    "required": ["JEV_API_KEY", "LLM_SECRET", "VOICE_SECRET", "BRAIN_URL", "BRAIN_CLINIC_TOKEN", "BRAIN_STAFF_TOKEN"],
+  },
+  // Runs on Cloudflare even in development: Clef and the model that phrases short answers.
+  "ai": { "binding": "AI" },
   "d1_databases": [
     {
       "binding": "DB",

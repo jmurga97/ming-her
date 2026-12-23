@@ -85,22 +85,15 @@ export async function askJev(
   apiKey: string,
   state: { receptionist_last_said: string; caller_says: string },
 ): Promise<JevResult> {
-  const response = await fetch(JEV_URL, {
-    method: "POST",
-    headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      model: JEV_MODEL,
-      state,
-      questions: {
-        intent: INTENT_QUESTION,
-        department: DEPARTMENT_QUESTION,
-        injection: INJECTION_QUESTION,
-        frustration: FRUSTRATION_QUESTION,
-      },
-    }),
+  const raw = await queryJev(apiKey, {
+    state,
+    questions: {
+      intent: INTENT_QUESTION,
+      department: DEPARTMENT_QUESTION,
+      injection: INJECTION_QUESTION,
+      frustration: FRUSTRATION_QUESTION,
+    },
   });
-  if (!response.ok) throw new Error(`Jev ${response.status}: ${await response.text()}`);
-  const raw: JevResponse = await response.json();
   const { intent, department, injection, frustration } = raw.answers ?? {};
   if (!isChoice(intent) || !isChoice(department)) throw new TypeError("Jev returned no choice answers");
   if (typeof injection?.noul !== "number" || typeof frustration?.score !== "number") {
@@ -113,15 +106,31 @@ export async function askJev(
   };
 }
 
+export async function queryJev(
+  apiKey: string,
+  query: { state: object; questions: object; signal?: AbortSignal },
+): Promise<JevResponse> {
+  const response = await fetch(JEV_URL, {
+    method: "POST",
+    headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: JEV_MODEL, state: query.state, questions: query.questions }),
+    signal: query.signal,
+  });
+  if (!response.ok) throw new Error(`Jev HTTP ${response.status}`);
+  return response.json();
+}
+
+export type JevAnswers = Record<
+  string,
+  { choice?: unknown; confidence?: unknown; probabilities?: unknown; noul?: unknown; score?: unknown }
+>;
+
 type JevResponse = {
-  answers?: Record<
-    string,
-    { choice?: unknown; confidence?: unknown; probabilities?: unknown; noul?: unknown; score?: unknown }
-  >;
+  answers?: JevAnswers;
   usage?: { input_tokens?: number };
 };
 
-function isChoice(answer: unknown): answer is ChoiceAnswer {
+export function isChoice(answer: unknown): answer is ChoiceAnswer {
   if (typeof answer !== "object" || answer === null) return false;
   const { choice, confidence } = answer as Record<string, unknown>;
   return typeof choice === "string" && typeof confidence === "number";

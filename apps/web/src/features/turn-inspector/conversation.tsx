@@ -1,6 +1,8 @@
 import { Badge } from "@jmurga97/components";
 
-import { agentLine, fixed, toolOf, turnName } from "./jev";
+import { fixed } from "~/shared/decision-values";
+
+import { agentLine, toolOf, turnName } from "./jev";
 
 import type { Turn } from "./jev";
 
