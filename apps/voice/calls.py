@@ -105,28 +105,48 @@ class Call:
                 return call["lastReply"], True
             return result["command"]["text"], False
 
-    async def transfer(self, destination):
-        # The destination channel must survive MOH and the eventual two-party bridge.
-        async with AsyncExitStack() as resources:
-            try:
+    def ring(self, destination):
+        dial = asyncio.create_task(
+            self.resources.enter_async_context(
+                self.pbx.dial(self.destinations[destination])
+            )
+        )
+
+        async def stop():
+            dial.cancel()
+            await asyncio.gather(dial, return_exceptions=True)
+
+        self.resources.push_async_callback(stop)
+        return dial
+
+    async def transfer(self, destination, dial):
+        try:
+            if not dial.done():
                 async with self.hold():
-                    peer = await resources.enter_async_context(
-                        self.pbx.dial(self.destinations[destination])
-                    )
-                await resources.enter_async_context(
-                    self.pbx.bridge(self.caller, peer.id)
-                )
-            except Exception:
-                result = await self.record.event(
-                    "transfer_failed", f"Sin respuesta en {destination}"
-                )
-                return result["command"]["text"]
-            self.transferred = True
-            await self.record.event("transferred")
-            await peer.ended.wait()
+                    await asyncio.wait([dial])
+            peer = await dial
+            if peer.ended.is_set():
+                raise ConnectionError("La extensión ha colgado")
+            await self.resources.enter_async_context(
+                self.pbx.bridge(self.caller, peer.id)
+            )
+        except Exception:
+            await self.resources.aclose()
+            result = await self.record.event(
+                "transfer_failed", f"Sin respuesta en {destination}"
+            )
+            return result["command"]["text"]
+        self.transferred = True
+        await self.record.event("transferred")
+        await peer.ended.wait()
         return None
 
     async def run(self):
+        # Leaving the call stops the ringing: the operator fallback uses the same phone.
+        async with AsyncExitStack() as self.resources:
+            await self.converse()
+
+    async def converse(self):
         command = await self.record.start()
         await self.pbx.request("POST", f"channels/{self.caller}/answer")
         first_line = command["text"]
@@ -149,6 +169,12 @@ class Call:
                         command = await self.record.turn(
                             text, "caller", delivery, speech.wait_ms
                         )
+                    if (
+                        command["type"] == "transfer"
+                        and command.get("destination") in self.destinations
+                    ):
+                        # Phones take a while to answer: ring while the notice plays.
+                        dial = self.ring(command["destination"])
                     delivery = await speech.say(
                         command["text"], interruptible=command["type"] == "speak"
                     )
@@ -164,7 +190,7 @@ class Call:
                     await self.record.event("held")
                     first_line, resume = await self.review(command["brief"])
             elif command.get("destination") in self.destinations:
-                first_line = await self.transfer(command["destination"])
+                first_line = await self.transfer(command["destination"], dial)
                 if self.transferred:
                     return
             else:
