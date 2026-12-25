@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import unittest
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -50,6 +51,7 @@ class CallTest(unittest.IsolatedAsyncioTestCase):
         self.lines = []
         self.interruptible = {}
         self.events = []
+        self.during_notice = AsyncMock()
         self.record.event.side_effect = self.event
         self.call = Call(
             "cliente", self.pbx, self.record, None, None, "supervisor", "ventas"
@@ -83,6 +85,8 @@ class CallTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.pbx.held, who == "supervisor")
                 self.lines.append((who, line))
                 self.interruptible[line] = interruptible
+            if line == "Déjeme consultarlo":
+                await self.during_notice()
             return "interrupted" if line == "Bienvenida" else "played"
 
         yield SimpleNamespace(
@@ -127,6 +131,7 @@ class CallTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_lookup_waits_on_hold_and_comes_back_with_the_answer(self):
         async def lookup():
+            await asyncio.sleep(0.01)
             self.assertTrue(self.pbx.held)
             return {"type": "speak", "text": "Hay tres modelos"}
 
@@ -141,6 +146,92 @@ class CallTest(unittest.IsolatedAsyncioTestCase):
             ["Bienvenida", "Déjeme consultarlo", "Hay tres modelos", "Gracias"],
         )
         self.assertFalse(self.pbx.held)
+
+    async def test_lookup_starts_during_the_notice_and_can_skip_the_music(self):
+        answered = asyncio.Event()
+
+        async def lookup():
+            answered.set()
+            return {"type": "speak", "text": "Hay tres modelos"}
+
+        async def notice():
+            await asyncio.wait_for(answered.wait(), timeout=1)
+
+        self.record.lookup.side_effect = lookup
+        self.during_notice.side_effect = notice
+        self.pbx.request = AsyncMock()
+        self.record.turn.side_effect = [
+            {"type": "lookup", "text": "Déjeme consultarlo"},
+            {"type": "end", "text": "Gracias"},
+        ]
+        await self.call.run()
+        self.assertIn(("cliente", "Hay tres modelos"), self.lines)
+        self.assertFalse(self.interruptible["Déjeme consultarlo"])
+        self.record.lookup.assert_awaited_once_with()
+        self.pbx.request.assert_awaited_once_with("POST", "channels/cliente/answer")
+
+    async def test_failed_lookup_surfaces_after_the_notice(self):
+        finished = []
+
+        async def notice():
+            await asyncio.sleep(0.01)
+            finished.append(True)
+
+        self.record.lookup.side_effect = TimeoutError("Ming Brain")
+        self.during_notice.side_effect = notice
+        self.record.turn.return_value = {
+            "type": "lookup",
+            "text": "Déjeme consultarlo",
+        }
+        with self.assertRaisesRegex(TimeoutError, "Ming Brain"):
+            await self.call.run()
+        self.assertEqual(finished, [True])
+        self.assertFalse(self.pbx.held)
+
+    async def test_leaving_during_the_notice_cancels_the_lookup(self):
+        self.record.turn.return_value = {
+            "type": "lookup",
+            "text": "Déjeme consultarlo",
+        }
+        leaks = []
+        asyncio.get_running_loop().set_exception_handler(
+            lambda _, context: leaks.append(context["message"])
+        )
+        for exit_error in (asyncio.CancelledError, ConnectionError):
+            for failed in (False, True):
+                with self.subTest(exit=exit_error.__name__, lookup_failed=failed):
+                    started = asyncio.Event()
+                    cancelled = []
+
+                    async def lookup():
+                        started.set()
+                        if failed:
+                            raise TimeoutError("Ming Brain")
+                        try:
+                            await asyncio.Future()
+                        except asyncio.CancelledError:
+                            cancelled.append(True)
+                            raise
+
+                    async def notice():
+                        await started.wait()
+                        if exit_error is ConnectionError:
+                            raise ConnectionError("El canal de audio se cerró")
+                        await asyncio.Future()
+
+                    self.record.lookup.side_effect = lookup
+                    self.during_notice.side_effect = notice
+                    task = asyncio.create_task(self.call.run())
+                    await asyncio.wait_for(started.wait(), timeout=1)
+                    if exit_error is asyncio.CancelledError:
+                        task.cancel()
+                    with self.assertRaises(exit_error):
+                        await task
+                    self.assertEqual(cancelled, [] if failed else [True])
+                    self.assertFalse(self.pbx.held)
+                    self.call.lookup = None
+                    gc.collect()
+        self.assertEqual(leaks, [])
 
     async def test_timeout_and_approval_racing_timeout(self):
         self.pbx.unavailable = True

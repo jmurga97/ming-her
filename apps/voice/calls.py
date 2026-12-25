@@ -22,6 +22,7 @@ class Call:
         # ponytail: the supervisor is also the operator until there is a staff directory.
         self.destinations = {"sales": sales, "operator": supervisor}
         self.transferred = False
+        self.lookup = None
 
     @asynccontextmanager
     async def talk(self, channel_id):
@@ -127,6 +128,14 @@ class Call:
         return None
 
     async def run(self):
+        try:
+            await self.converse()
+        finally:
+            if self.lookup:
+                self.lookup.cancel()
+                await asyncio.gather(self.lookup, return_exceptions=True)
+
+    async def converse(self):
         command = await self.record.start()
         await self.pbx.request("POST", f"channels/{self.caller}/answer")
         first_line = command["text"]
@@ -149,6 +158,9 @@ class Call:
                         command = await self.record.turn(
                             text, "caller", delivery, speech.wait_ms
                         )
+                    if command["type"] == "lookup":
+                        # Ming Brain is slow: ask while the notice plays.
+                        self.lookup = asyncio.create_task(self.record.lookup())
                     delivery = await speech.say(
                         command["text"], interruptible=command["type"] == "speak"
                     )
@@ -157,8 +169,10 @@ class Call:
             if command["type"] == "end":
                 return
             if command["type"] == "lookup":
-                async with self.hold():
-                    first_line = (await self.record.lookup())["text"]
+                if not self.lookup.done():
+                    async with self.hold():
+                        await asyncio.wait([self.lookup])
+                first_line = (await self.lookup)["text"]
             elif command["type"] == "consult":
                 async with self.hold():
                     await self.record.event("held")
