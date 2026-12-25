@@ -93,6 +93,9 @@ export async function askJev(
       injection: INJECTION_QUESTION,
       frustration: FRUSTRATION_QUESTION,
     },
+    // Far above Jev's measured p95 (228 ms, docs/POC/acm.md) and below ElevenLabs' documented default
+    // cascade timeout for a custom LLM (4 s), so the fixed error reply can still arrive in time.
+    signal: AbortSignal.timeout(3000),
   });
   const { intent, department, injection, frustration } = raw.answers ?? {};
   if (!isChoice(intent) || !isChoice(department)) throw new TypeError("Jev returned no choice answers");
