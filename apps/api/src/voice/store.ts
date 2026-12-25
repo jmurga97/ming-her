@@ -119,8 +119,6 @@ type NewCall = { id: string; scenario?: Settings["scenario"]; stt?: string };
 
 export async function openCall(db: DrizzleDb, { id, scenario, stt }: NewCall) {
   const key = { id, eventId: "$open", requestKey: JSON.stringify({ scenario }) };
-  const previous = await replay(db, key);
-  if (previous) return previous;
   const config = await settings(db);
   const selected = scenario ?? config.scenario;
   const template = scenarios[selected];
@@ -157,6 +155,7 @@ export async function openCall(db: DrizzleDb, { id, scenario, stt }: NewCall) {
       }),
     ]);
   } catch (error) {
+    // A retried open lands here: the primary key rejects it and the first answer is replayed.
     const raced = await replay(db, key);
     if (raced) return raced;
     throw error;

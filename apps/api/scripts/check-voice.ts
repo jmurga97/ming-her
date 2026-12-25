@@ -77,8 +77,17 @@ try {
   const migration = await readFile(new URL("../migrations/0002_voice_calls.sql", import.meta.url), "utf8");
   for (const statement of migration.split("--> statement-breakpoint"))
     await platform.env.DB.prepare(statement.trim()).run();
-  await ok(call("calls", { id: "insurance", stt: "flux" }));
+  const open = { id: "insurance", stt: "flux" };
+  const opened = await ok(call("calls", open));
+  assert.deepEqual(await ok(call("calls", open)), opened, "Un reintento abrió otra llamada");
   await ok(call("settings", { scenario: "receptionist", reactorPrompt: "Habla de usted" }));
+  assert.deepEqual(await ok(call("calls", open)), opened, "Los ajustes nuevos cambiaron una llamada abierta");
+  assert.equal((await call("calls", { ...open, scenario: "clinic" })).status, 409);
+  const { events: openEvents } = await ok<CallDetail>(call(parent));
+  assert.deepEqual(
+    openEvents.map((event) => event.kind),
+    ["opened"],
+  );
   assert.equal((await post("review", approve)).status, 409);
   assert.equal((await ok(post("turns", turn("guard", "guard")))).command.type, "speak");
   callerConfidence = 0.72;
