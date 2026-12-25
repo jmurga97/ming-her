@@ -29,19 +29,26 @@ let clinicHears: Partial<Judgment> = {};
 let quick: string | null = null;
 let deep: string | Error = "Hay tres modelos de mesa.";
 let supervisorSays: Partial<SupervisorJudgment> = {};
+// Runs once, while the judge is thinking.
+let duringJudgment: (() => Promise<unknown>) | null = null;
+const judged: string[][] = [];
 const platform = await getPlatformProxy<Env>({ configPath: "wrangler.jsonc", persist: false, remoteBindings: false });
 const db = createDb(platform.env.DB);
 const services: Parameters<typeof handleVoice>[1] = {
   db,
-  judge: ({ text }) =>
-    text === "down"
-      ? Promise.reject(new Error("Jev unavailable"))
-      : Promise.resolve({
-          intent: text,
-          confidence: callerConfidence,
-          injection: text === "guard" ? 0.99 : 0,
-          ...clinicHears,
-        }),
+  judge: async ({ text, history }) => {
+    judged.push(history.map((event) => event.eventId));
+    const interruption = duringJudgment;
+    duringJudgment = null;
+    await interruption?.();
+    if (text === "down") throw new Error("Jev unavailable");
+    return {
+      intent: text,
+      confidence: callerConfidence,
+      injection: text === "guard" ? 0.99 : 0,
+      ...clinicHears,
+    };
+  },
   judgeSupervisor: () => Promise.resolve({ ...silentJudgment, ...supervisorSays }),
   react: (input) => selectLine({}, input),
   quickAnswer: () => Promise.resolve({ text: quick, route: "quick", reason: "test", sources: ["Ficha"], ms: 1 }),
@@ -121,6 +128,14 @@ try {
   assert.equal((await ok(post("turns", turn("six", "receipt")))).call.status, "resolved");
   await ok(post("events", { eventId: "seven", kind: "ended" }));
   assert.equal((await post("turns", turn("eight", "receipt"))).status, 409);
+  // A retry of a stored event gets its command and the call as it is now, even when new events are refused.
+  const replayed = await ok(post("turns", { ...turn("one", "receipt"), waitMs: 812 }));
+  assert.deepEqual(replayed.command, consult.command);
+  assert.equal(replayed.call.status, "ended");
+  assert.equal((await ok(post("events", { eventId: "two", kind: "held" }))).call.status, "ended");
+  assert.equal((await post("turns", turn("one", "other"))).status, 409);
+  assert.equal((await call("calls/nobody/turns", turn("one", "receipt"))).status, 404);
+  assert.equal((await call("calls/nobody/turns", turn("one", ""))).status, 400);
   await ok(call("calls", { id: "decline", scenario: "insurance" }));
   const denied = (route: string, body: object) => call(`calls/decline/${route}`, body);
   await ok(denied("turns", turn("d1", "receipt")));
@@ -175,6 +190,23 @@ try {
   assert.equal(silent.call.status, "ending");
   const badDelivery = { ...turn("p13", "other"), delivery: "maybe" };
   assert.equal((await call("calls/person/turns", badDelivery)).status, 400);
+
+  // An event that lands while the judge thinks makes the turn start again from the new state.
+  const race = (route: string, body: object) => call(`calls/race/${route}`, body);
+  await ok(call("calls", { id: "race", scenario: "insurance" }));
+  judged.length = 0;
+  duringJudgment = () => ok(race("events", { eventId: "r1", kind: "silence" }));
+  await ok(race("turns", turn("r2", "other")));
+  assert.deepEqual(judged, [["$open"], ["$open", "r1"]], "El reintento juzgó con el historial anterior");
+  duringJudgment = () => ok(race("events", { eventId: "r3", kind: "ended" }));
+  assert.equal((await race("turns", turn("r4", "receipt"))).status, 409);
+  assert.equal(judged.length, 3, "Se juzgó un turno de una llamada colgada");
+  const raced = await ok<CallDetail>(call("calls/race"));
+  assert.equal(raced.call.status, "ended");
+  assert.deepEqual(
+    raced.events.map((event) => event.eventId),
+    ["$open", "r1", "r2", "r3"],
+  );
 
   // The judge sees only what the caller heard: p1 was withheld, p2 was played.
   const { events: personEvents } = await ok<CallDetail>(call("calls/person"));

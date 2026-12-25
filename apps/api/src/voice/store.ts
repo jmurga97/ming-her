@@ -44,7 +44,7 @@ export async function dashboard(db: DrizzleDb): Promise<Dashboard> {
   return { settings: config, calls: calls.map((row) => summary(row)), counts };
 }
 
-export async function findCall(db: DrizzleDb, id: string): Promise<StoredCall> {
+async function findCall(db: DrizzleDb, id: string): Promise<StoredCall> {
   const call = await db.select().from(voiceCalls).where(eq(voiceCalls.id, id)).get();
   if (!call) throw new VoiceError("Llamada desconocida", 404);
   return call;
@@ -76,24 +76,30 @@ export async function callDetail(db: DrizzleDb, id: string): Promise<CallDetail>
 }
 
 // eslint-disable-next-line max-params -- Same shape as the other readers plus the kinds to look for.
-export function latestEvent(db: DrizzleDb, id: string, kinds: string[]) {
+function latestQuery(db: DrizzleDb, id: string, kinds: string[]) {
   return db
     .select()
     .from(voiceEvents)
     .where(and(eq(voiceEvents.callId, id), inArray(voiceEvents.kind, kinds)))
     .orderBy(desc(voiceEvents.revision))
-    .limit(1)
-    .get();
+    .limit(1);
+}
+
+// eslint-disable-next-line max-params -- Same shape as the other readers plus the kinds to look for.
+export function latestEvent(db: DrizzleDb, id: string, kinds: string[]) {
+  return latestQuery(db, id, kinds).get();
+}
+
+function recentQuery(db: DrizzleDb, id: string) {
+  return db.select().from(voiceEvents).where(eq(voiceEvents.callId, id)).orderBy(desc(voiceEvents.revision)).limit(8);
+}
+
+function toHistory(newestFirst: (typeof voiceEvents.$inferSelect)[]) {
+  return newestFirst.toReversed().map((row) => visibleEvent(row));
 }
 
 export async function recentEvents(db: DrizzleDb, id: string) {
-  const events = await db
-    .select()
-    .from(voiceEvents)
-    .where(eq(voiceEvents.callId, id))
-    .orderBy(desc(voiceEvents.revision))
-    .limit(8);
-  return events.toReversed().map((row) => visibleEvent(row));
+  return toHistory(await recentQuery(db, id));
 }
 
 export class RevisionConflict extends VoiceError {
@@ -104,15 +110,40 @@ export class RevisionConflict extends VoiceError {
 
 type EventKey = { id: string; eventId: string; requestKey: string };
 
-export async function replay(db: DrizzleDb, key: EventKey) {
-  const previous = await db
+function eventQuery(db: DrizzleDb, key: EventKey) {
+  return db
     .select()
     .from(voiceEvents)
-    .where(and(eq(voiceEvents.callId, key.id), eq(voiceEvents.eventId, key.eventId)))
-    .get();
-  if (!previous) return null;
+    .where(and(eq(voiceEvents.callId, key.id), eq(voiceEvents.eventId, key.eventId)));
+}
+
+function requireSameRequest(previous: { requestKey: string }, key: EventKey) {
   if (previous.requestKey !== key.requestKey) throw new VoiceError("El identificador ya pertenece a otro evento", 409);
+}
+
+async function replay(db: DrizzleDb, key: EventKey) {
+  const previous = await eventQuery(db, key).get();
+  if (!previous) return null;
+  requireSameRequest(previous, key);
   return { call: summary(await findCall(db, key.id)), command: previous.command };
+}
+
+type Speaker = "caller" | "supervisor";
+
+// Everything a mutation needs before it decides, in one D1 round trip. Only turns pay for the history.
+export async function readCall(db: DrizzleDb, { key, speaker }: { key: EventKey; speaker?: Speaker }) {
+  const [calls, events, recent = [], reviews = []] = await db.batch([
+    db.select().from(voiceCalls).where(eq(voiceCalls.id, key.id)),
+    eventQuery(db, key),
+    ...(speaker ? [recentQuery(db, key.id)] : []),
+    ...(speaker === "caller" ? [latestQuery(db, key.id, ["review_approved", "review_declined"])] : []),
+  ]);
+  const call = calls[0];
+  if (!call) throw new VoiceError("Llamada desconocida", 404);
+  const previous = events[0];
+  if (previous) requireSameRequest(previous, key);
+  const existing = previous ? { call: summary(call), command: previous.command } : null;
+  return { call, existing, history: toHistory(recent), review: reviews[0] };
 }
 
 type NewCall = { id: string; scenario?: Settings["scenario"]; stt?: string };

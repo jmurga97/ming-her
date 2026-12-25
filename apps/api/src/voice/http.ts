@@ -4,11 +4,10 @@ import {
   callDetail,
   commitChange,
   dashboard,
-  findCall,
   latestEvent,
   openCall,
+  readCall,
   recentEvents,
-  replay,
   RevisionConflict,
   saveSettings,
 } from "./store";
@@ -69,7 +68,11 @@ async function jsonBody(request: Request): Promise<Body> {
   return value as Body;
 }
 
-type TurnInput = { call: StoredCall; text: string; delivery: Delivery; waitMs: number | null };
+type TurnInput = Pick<Awaited<ReturnType<typeof readCall>>, "call" | "history" | "review"> & {
+  text: string;
+  delivery: Delivery;
+  waitMs: number | null;
+};
 
 const speak = (text: string) => ({ type: "speak" as const, text });
 
@@ -79,12 +82,8 @@ function lookupFailed(call: StoredCall) {
 }
 
 async function callerTurn(services: Services, input: TurnInput) {
-  const { call, text, delivery, waitMs } = input;
+  const { call, history, review, text, delivery, waitMs } = input;
   requireState(call.status === "active" || call.status === "resolved");
-  const [history, review] = await Promise.all([
-    recentEvents(services.db, call.id),
-    latestEvent(services.db, call.id, ["review_approved", "review_declined"]),
-  ]);
   const start = Date.now();
   const judgment = await services.judge({ call, history, text, delivery }).catch(() => null);
   const jevMs = Date.now() - start;
@@ -141,9 +140,8 @@ async function lookupTurn(services: Services, call: StoredCall): Promise<Change>
 }
 
 async function reviewerTurn(services: Services, input: TurnInput) {
-  const { call, text, delivery, waitMs } = input;
+  const { call, history, text, delivery, waitMs } = input;
   if (call.status !== "reviewing") return supervisorTurn(call, { text, delivery, judgment: null, pending: null });
-  const history = await recentEvents(services.db, call.id);
   // A proposal belongs to the consultation where it was made.
   const current = history.slice(history.findLastIndex((event) => event.kind === "consult_requested") + 1);
   const last = current.findLast((event) => event.actor === "supervisor");
@@ -194,8 +192,8 @@ async function mutate(services: Services, args: { id: string; route: string; bod
   const input = eventInput(route, body);
   const key = { id, eventId: identifier(body.eventId), requestKey: JSON.stringify(input) };
   const attempt = async () => {
-    const call = await findCall(services.db, id);
-    const existing = await replay(services.db, key);
+    const speaker = input.route === "turns" ? input.speaker : undefined;
+    const { call, existing, history, review } = await readCall(services.db, { key, speaker });
     if (existing) return existing;
     switch (input.route) {
       case "lookup":
@@ -209,7 +207,7 @@ async function mutate(services: Services, args: { id: string; route: string; bod
       }
       case "turns": {
         const answer = input.speaker === "caller" ? callerTurn : reviewerTurn;
-        const change = await answer(services, { call, ...input });
+        const change = await answer(services, { call, history, review, ...input });
         return commitChange(services.db, { call, key, change });
       }
     }
