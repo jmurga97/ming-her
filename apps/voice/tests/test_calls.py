@@ -2,7 +2,7 @@ import asyncio
 import unittest
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from aiohttp import ClientResponseError
 
@@ -15,26 +15,38 @@ class PBX:
         self.peer = None
         self.bridged = None
         self.unavailable = False
+        self.answered = asyncio.Event()
+        self.answered.set()
+        self.dials = []
+        self.log = []
 
     async def request(self, method, path):
         if path.endswith("/moh"):
             self.held = method == "POST"
+            self.log.append("music" if self.held else "music stopped")
 
     @asynccontextmanager
     async def dial(self, endpoint):
-        assert self.held
-        if self.unavailable:
-            raise TimeoutError("No answer")
-        self.peer = SimpleNamespace(id=endpoint, ended=asyncio.Event())
+        self.dials.append((endpoint, self.held))
+        self.log.append("ringing")
         try:
+            await self.answered.wait()
+            if self.unavailable:
+                raise TimeoutError("No answer")
+            self.log.append("answered")
+            self.peer = SimpleNamespace(id=endpoint, ended=asyncio.Event())
             yield self.peer
         finally:
+            # Releasing a channel is a request: whoever stops the call has to wait for it.
+            await asyncio.sleep(0)
             self.peer = None
+            self.log.append("released")
 
     @asynccontextmanager
     async def bridge(self, caller, peer):
         assert not self.held
         self.bridged = (caller, peer)
+        self.log.append("bridged")
         try:
             yield
         finally:
@@ -50,6 +62,7 @@ class CallTest(unittest.IsolatedAsyncioTestCase):
         self.lines = []
         self.interruptible = {}
         self.events = []
+        self.during_notice = AsyncMock()
         self.record.event.side_effect = self.event
         self.call = Call(
             "cliente", self.pbx, self.record, None, None, "supervisor", "ventas"
@@ -58,6 +71,7 @@ class CallTest(unittest.IsolatedAsyncioTestCase):
 
     async def event(self, kind, detail=None):
         self.events.append(kind)
+        self.pbx.log.append(kind)
         if kind == "transferred":
             self.assertEqual(self.pbx.bridged, ("cliente", "ventas"))
             self.pbx.peer.ended.set()
@@ -83,11 +97,18 @@ class CallTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.pbx.held, who == "supervisor")
                 self.lines.append((who, line))
                 self.interruptible[line] = interruptible
+            if line == "Le paso con ventas":
+                await self.during_notice()
+                self.pbx.log.append("notice played")
             return "interrupted" if line == "Bienvenida" else "played"
 
-        yield SimpleNamespace(
-            wait_ms=700, turns=queue, say=say, next_turn=next_turn, finish_turns=finish_turns
-        )
+        try:
+            yield SimpleNamespace(
+                wait_ms=700, turns=queue, say=say, next_turn=next_turn, finish_turns=finish_turns
+            )
+        finally:
+            await asyncio.sleep(0)
+            self.pbx.log.append("audio closed")
 
     async def test_private_review_and_resume_after_manual_decision(self):
         self.record.turn.side_effect = [
@@ -105,6 +126,7 @@ class CallTest(unittest.IsolatedAsyncioTestCase):
         ]
         await self.call.run()
         self.assertEqual(self.events, ["held", "supervisor_contacted", "resumed"])
+        self.assertEqual(self.pbx.dials, [("supervisor", True)])
         self.assertEqual(
             self.lines,
             [
@@ -165,6 +187,169 @@ class CallTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.pbx.bridged)
         self.assertIsNone(self.pbx.peer)
         self.assertTrue(self.call.transferred)
+
+    def transfer_to_sales(self):
+        self.record.turn.side_effect = [
+            {
+                "type": "transfer",
+                "destination": "sales",
+                "text": "Le paso con ventas",
+            },
+            {"type": "end", "text": "Gracias"},
+        ]
+
+    async def test_early_answer_waits_for_the_notice_and_skips_the_music(self):
+        async def notice():
+            while not self.pbx.peer:
+                await asyncio.sleep(0)
+            self.assertIsNone(self.pbx.bridged)
+            self.assertEqual(self.events, [])
+
+        self.during_notice.side_effect = notice
+        self.transfer_to_sales()
+        async with asyncio.timeout(1):
+            await self.call.run()
+        self.assertEqual(
+            self.pbx.log,
+            [
+                "ringing",
+                "answered",
+                "notice played",
+                "audio closed",
+                "bridged",
+                "transferred",
+                "released",
+            ],
+        )
+
+    async def test_late_answer_hears_music_only_after_the_notice(self):
+        self.pbx.answered.clear()
+        request = self.pbx.request
+
+        async def answer_on_hold(method, path):
+            await request(method, path)
+            if self.pbx.held:
+                self.pbx.answered.set()
+
+        async def notice():
+            while "ringing" not in self.pbx.log:
+                await asyncio.sleep(0)
+
+        self.pbx.request = answer_on_hold
+        self.during_notice.side_effect = notice
+        self.transfer_to_sales()
+        async with asyncio.timeout(1):
+            await self.call.run()
+        self.assertEqual(
+            self.pbx.log,
+            [
+                "ringing",
+                "notice played",
+                "audio closed",
+                "music",
+                "answered",
+                "music stopped",
+                "bridged",
+                "transferred",
+                "released",
+            ],
+        )
+
+    async def test_answer_then_hangup_during_the_notice_rejoins_caller(self):
+        async def notice():
+            while not self.pbx.peer:
+                await asyncio.sleep(0)
+            self.pbx.peer.ended.set()
+
+        self.during_notice.side_effect = notice
+        self.transfer_to_sales()
+        async with asyncio.timeout(1):
+            await self.call.run()
+        self.assertEqual(
+            self.pbx.log[:6],
+            [
+                "ringing",
+                "answered",
+                "notice played",
+                "audio closed",
+                "released",
+                "transfer_failed",
+            ],
+        )
+        self.assertNotIn("bridged", self.pbx.log)
+        self.assertIn(("cliente", "No disponible"), self.lines)
+        self.assertFalse(self.call.transferred)
+
+    async def test_failed_dial_during_the_notice_does_not_cut_it(self):
+        async def notice():
+            while "released" not in self.pbx.log:
+                await asyncio.sleep(0)
+
+        self.pbx.unavailable = True
+        self.during_notice.side_effect = notice
+        self.transfer_to_sales()
+        async with asyncio.timeout(1):
+            await self.call.run()
+        self.assertEqual(
+            self.pbx.log[:5],
+            ["ringing", "released", "notice played", "audio closed", "transfer_failed"],
+        )
+        self.assertIn(("cliente", "No disponible"), self.lines)
+        self.assertFalse(self.call.transferred)
+
+    async def test_failed_bridge_releases_the_leg_before_rejoining_caller(self):
+        self.pbx.bridge = Mock(side_effect=ConnectionError("Sin puente"))
+        self.transfer_to_sales()
+        await self.call.run()
+        self.assertEqual(self.events, ["transfer_failed"])
+        self.assertLess(
+            self.pbx.log.index("released"), self.pbx.log.index("transfer_failed")
+        )
+        self.assertFalse(self.call.transferred)
+
+    async def test_leaving_during_the_notice_stops_the_ringing(self):
+        for exit_error in (asyncio.CancelledError, ConnectionError):
+            for answered in (False, True):
+                with self.subTest(exit=exit_error.__name__, answered=answered):
+                    self.pbx.log.clear()
+                    self.pbx.answered.clear()
+                    if answered:
+                        self.pbx.answered.set()
+                    ready = asyncio.Event()
+
+                    async def notice():
+                        while ("answered" if answered else "ringing") not in self.pbx.log:
+                            await asyncio.sleep(0)
+                        ready.set()
+                        if exit_error is ConnectionError:
+                            raise ConnectionError("El canal de audio se cerró")
+                        await asyncio.Future()
+
+                    self.during_notice.side_effect = notice
+                    self.transfer_to_sales()
+                    task = asyncio.create_task(self.call.run())
+                    await asyncio.wait_for(ready.wait(), timeout=1)
+                    if exit_error is asyncio.CancelledError:
+                        task.cancel()
+                    with self.assertRaises(exit_error):
+                        await task
+                    # Already released when run() returns, before the operator fallback.
+                    self.assertEqual(self.pbx.log[-1], "released")
+                    self.assertNotIn("bridged", self.pbx.log)
+                    self.assertEqual(self.events, [])
+
+    async def test_hangup_on_hold_stops_the_ringing(self):
+        self.pbx.answered.clear()
+        self.transfer_to_sales()
+        task = asyncio.create_task(self.call.run())
+        async with asyncio.timeout(1):
+            while not self.pbx.held:
+                await asyncio.sleep(0)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(self.pbx.log[-2:], ["music stopped", "released"])
+        self.assertEqual(self.events, [])
 
     async def test_operator_transfer_silence_and_delivery(self):
         self.record.turn.return_value = {
