@@ -40,7 +40,7 @@ Las preguntas a Jev (`apps/api/src/agent/jev.ts`) y la política (`apps/api/src/
 - La tabla registra turnos, no llamadas como entidad, audio, estados de ejecución ni resultados de negocio.
 - `totalMs` mide el trabajo del Worker hasta formar la respuesta; no mide STT, streaming completo ni cuándo la persona oye el audio.
 - El contexto de decisión es reducido: el último turno de usuario y la última frase anterior del agente. El ID de conversación se extrae de un marcador del prompt.
-- El endpoint de Jev no tiene actualmente un timeout explícito en el código inspeccionado.
+- La llamada a Jev en el camino de ElevenLabs se corta a los 3 s, sin reintento: el turno se guarda con el error y la persona oye la frase de error fija.
 - La configuración Wrangler apunta a D1 local con ID marcador y `remote: false`. El proyecto no está desplegado a un Cloudflare remoto según esta configuración.
 
 ## Fase 2: calidad conversacional propuesta, no implementada
