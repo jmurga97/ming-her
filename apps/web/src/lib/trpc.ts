@@ -6,7 +6,8 @@ import { pollFetch } from "./poll-fetch";
 
 import type { AppRouter } from "@ming-her/api/router";
 
-export const queryClient = new QueryClient();
+// Every query already polls each second. Growing pauses between retries only delay the recovery.
+export const queryClient = new QueryClient({ defaultOptions: { queries: { retryDelay: 1000 } } });
 export const trpcClient = createTRPCClient<AppRouter>({
   // Every procedure is a read. A mutation would need its own link with the plain fetch.
   links: [httpBatchLink({ url: "/trpc", fetch: pollFetch })],
