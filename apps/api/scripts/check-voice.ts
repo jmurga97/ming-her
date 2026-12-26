@@ -15,7 +15,10 @@ import type { CallDetail, Dashboard, VoiceCall } from "../src/voice/contracts";
 
 import type { Judgment, SupervisorJudgment } from "../src/voice/models";
 
-type Reply = { call: VoiceCall; command: { type: string; text: string; brief?: string; destination?: string } };
+type Reply = {
+  call: VoiceCall;
+  command: { type: string; text: string; brief?: string; destination?: string; fixed?: boolean };
+};
 
 const silentJudgment: SupervisorJudgment = {
   decision: "none",
@@ -80,6 +83,7 @@ try {
   const open = { id: "insurance", stt: "flux" };
   const opened = await ok(call("calls", open));
   assert.deepEqual(await ok(call("calls", open)), opened, "Un reintento abrió otra llamada");
+  assert.equal(opened.command.fixed, true);
   await ok(call("settings", { scenario: "receptionist", reactorPrompt: "Habla de usted" }));
   assert.deepEqual(await ok(call("calls", open)), opened, "Los ajustes nuevos cambiaron una llamada abierta");
   assert.equal((await call("calls", { ...open, scenario: "clinic" })).status, 409);
@@ -100,6 +104,7 @@ try {
   const consult = await ok(post("turns", { ...turn("one", "receipt"), waitMs: 812 }));
   assert.equal(consult.command.type, "consult");
   assert.match(consult.command.brief ?? "", /REC-4831/);
+  assert.equal(consult.command.fixed, true);
   assert.equal((await post("turns", turn("one", "other"))).status, 409);
   assert.equal((await post("turns", { ...turn("slow", "other"), waitMs: -1 })).status, 400);
   assert.equal((await post("review", approve)).status, 409);
@@ -242,7 +247,9 @@ try {
   assert.equal(agreed.call.status, "approved");
   assert.match(agreed.call.lastReply, /^Gracias por esperar.*Mañana tramitará/);
   await spoken("events", { eventId: "back", kind: "resumed" });
-  assert.match((await spoken("turns", turn("again", "receipt"))).command.text, /^El equipo.*Mañana tramitará/);
+  const recalled = await spoken("turns", turn("again", "receipt"));
+  assert.match(recalled.command.text, /^El equipo.*Mañana tramitará/);
+  assert.equal(recalled.command.fixed, undefined);
   assert.match((await spoken("turns", turn("hello2", "other"))).command.text, /Sigo con usted/);
   assert.equal(relayedMessage("Dígale que envíe el documento firmado."), "envíe el documento firmado");
   assert.equal(relayedMessage("Correcto, pero que llame antes."), "llame antes");
@@ -256,7 +263,9 @@ try {
     return clinic("turns", turn(id, text));
   };
   await ok(call("calls", { id: "clinic", scenario: "clinic" }));
-  assert.match((await clinicSays("k1", { text: "dates", date: "visit" })).command.text, /14 de enero/);
+  const visit = await clinicSays("k1", { text: "dates", date: "visit" });
+  assert.match(visit.command.text, /14 de enero/);
+  assert.equal(visit.command.fixed, undefined, "La voz guardaría una fecha del cliente");
   assert.match((await clinicSays("k2", { text: "dates", date: "none" })).command.text, /¿Quiere la fecha/);
   assert.match((await clinicSays("k3", { text: "dates", date: "none" })).command.text, /una persona/);
   assert.match((await clinicSays("k4", { text: "problem", described: false })).command.text, /¿Qué equipo es/);
@@ -264,14 +273,16 @@ try {
   const status = await clinicSays("k6", { text: "problem_status" });
   assert.match(status.command.text, /que me ha contado está anotado/);
   quick = "Sí, vendemos autoclaves de mesa.";
-  assert.equal((await clinicSays("k7", { text: "question" })).command.text, quick);
+  assert.deepEqual((await clinicSays("k7", { text: "question" })).command, { type: "speak", text: quick });
   quick = null;
   const asked = await clinicSays("k8", { text: "question" });
   assert.equal(asked.command.type, "lookup");
+  assert.equal(asked.command.fixed, true);
+  assert.equal((await clinicSays("k8", { text: "question" })).command.fixed, true, "Un reintento perdió la marca");
   assert.equal(asked.call.status, "looking_up");
   assert.equal((await call("calls/clinic/turns", turn("k9", "question"))).status, 409);
   const found = await clinic("lookup", { eventId: "k10" });
-  assert.equal(found.command.text, deep);
+  assert.deepEqual(found.command, { type: "speak", text: deep });
   assert.equal(found.call.status, "active");
   assert.equal((await clinic("lookup", { eventId: "k10" })).command.text, deep, "Un reintento cambió la respuesta");
   assert.equal((await call("calls/clinic/lookup", { eventId: "k11" })).status, 409);
@@ -283,6 +294,7 @@ try {
   const danger = await clinicSays("k14", { text: "human", urgent: true, confidence: 0.4 });
   assert.equal(danger.command.destination, "operator");
   const { events: clinicEvents } = await ok<CallDetail>(call("calls/clinic"));
+  assert.ok(!JSON.stringify(clinicEvents).includes('"fixed"'));
   const ticketOf = (id: string) => clinicEvents.find((event) => event.eventId === id)?.details.ticket;
   assert.deepEqual(ticketOf("k5"), { description: "problem No calienta", urgent: false });
   assert.deepEqual(ticketOf("k14"), { description: "human", urgent: true });

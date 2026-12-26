@@ -117,6 +117,12 @@ export const scenarios = {
   },
 } as const;
 
+// The same words for every caller. Never add names, amounts, dates or answers: the voice service keeps this audio.
+const fixedLines = new Set(
+  [personLines, ...Object.values(scenarios)].flatMap((lines) => Object.values<unknown>(lines).flat()),
+);
+export const isFixedLine = (text: string) => fixedLines.has(text);
+
 // Asked on every turn of the clinic line, together with the intent. Policy uses the ones its intent needs.
 export const clinicQuestions = {
   date: {
