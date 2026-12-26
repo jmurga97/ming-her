@@ -2,6 +2,7 @@
 
 Bun 1.4.0 + Turbo monorepo. Web: React/Vite/TanStack Router. API: Worker/tRPC. Database: Drizzle/D1.
 
+- Several agent sessions work on this repo at once. Before starting a fix or optimization, and again before opening its PR, read the open PRs (`gh pr list`) and do not redo one.
 - Keep this scaffold minimal. Do not add authentication, permissions or demo features without a request.
 - Run `bun install`, `bun run build`, `bun run check` and `bun run lint` after changes.
 - With development servers running, `bun run smoke` verifies web proxy → API → Drizzle → D1.
