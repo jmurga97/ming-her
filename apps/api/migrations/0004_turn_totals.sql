@@ -12,19 +12,11 @@ CREATE TABLE `conversation_totals` (
 CREATE INDEX `conversation_totals_last` ON `conversation_totals` (`last_at`);
 --> statement-breakpoint
 -- Triggers first, then absolute totals: a turn stored between two statements is neither lost nor counted twice.
-CREATE TRIGGER `turns_totals_insert` AFTER INSERT ON `turns` BEGIN
-	INSERT INTO `conversation_totals` (`id`, `turns`, `last_at`) VALUES (iif(NEW.`conversation_id` LIKE 'scenarios-%-%', substr(NEW.`conversation_id`, 1, 9 + instr(substr(NEW.`conversation_id`, 11), '-')), NEW.`conversation_id`), 1, NEW.`created_at`) ON CONFLICT (`id`) DO UPDATE SET `turns` = `turns` + 1, `last_at` = max(`last_at`, excluded.`last_at`);
-	INSERT INTO `action_totals` (`action`, `turns`) VALUES (coalesce(NEW.`action`, ''), 1) ON CONFLICT (`action`) DO UPDATE SET `turns` = `turns` + 1;
-END;
+CREATE TRIGGER `turns_totals_insert` AFTER INSERT ON `turns` BEGIN INSERT INTO `conversation_totals` (`id`, `turns`, `last_at`) VALUES (iif(NEW.`conversation_id` LIKE 'scenarios-%-%', substr(NEW.`conversation_id`, 1, 9 + instr(substr(NEW.`conversation_id`, 11), '-')), NEW.`conversation_id`), 1, NEW.`created_at`) ON CONFLICT (`id`) DO UPDATE SET `turns` = `turns` + 1, `last_at` = max(`last_at`, excluded.`last_at`); INSERT INTO `action_totals` (`action`, `turns`) VALUES (coalesce(NEW.`action`, ''), 1) ON CONFLICT (`action`) DO UPDATE SET `turns` = `turns` + 1; END;
 --> statement-breakpoint
-CREATE TRIGGER `turns_totals_action` AFTER UPDATE OF `action` ON `turns` WHEN NEW.`action` IS NOT OLD.`action` BEGIN
-	UPDATE `action_totals` SET `turns` = `turns` - 1 WHERE `action` = coalesce(OLD.`action`, '');
-	INSERT INTO `action_totals` (`action`, `turns`) VALUES (coalesce(NEW.`action`, ''), 1) ON CONFLICT (`action`) DO UPDATE SET `turns` = `turns` + 1;
-END;
+CREATE TRIGGER `turns_totals_action` AFTER UPDATE OF `action` ON `turns` WHEN NEW.`action` IS NOT OLD.`action` BEGIN UPDATE `action_totals` SET `turns` = `turns` - 1 WHERE `action` = coalesce(OLD.`action`, ''); INSERT INTO `action_totals` (`action`, `turns`) VALUES (coalesce(NEW.`action`, ''), 1) ON CONFLICT (`action`) DO UPDATE SET `turns` = `turns` + 1; END;
 --> statement-breakpoint
-CREATE TRIGGER `turns_totals_created_at` AFTER UPDATE OF `created_at` ON `turns` WHEN NEW.`created_at` <> OLD.`created_at` BEGIN
-	UPDATE `conversation_totals` SET `last_at` = (SELECT max(`created_at`) FROM `turns` WHERE `conversation_id` >= `conversation_totals`.`id` AND `conversation_id` < `conversation_totals`.`id` || '.' AND iif(`conversation_id` LIKE 'scenarios-%-%', substr(`conversation_id`, 1, 9 + instr(substr(`conversation_id`, 11), '-')), `conversation_id`) = `conversation_totals`.`id`) WHERE `id` = iif(NEW.`conversation_id` LIKE 'scenarios-%-%', substr(NEW.`conversation_id`, 1, 9 + instr(substr(NEW.`conversation_id`, 11), '-')), NEW.`conversation_id`);
-END;
+CREATE TRIGGER `turns_totals_created_at` AFTER UPDATE OF `created_at` ON `turns` WHEN NEW.`created_at` <> OLD.`created_at` BEGIN UPDATE `conversation_totals` SET `last_at` = (SELECT max(`created_at`) FROM `turns` WHERE `conversation_id` >= `conversation_totals`.`id` AND `conversation_id` < `conversation_totals`.`id` || '.' AND iif(`conversation_id` LIKE 'scenarios-%-%', substr(`conversation_id`, 1, 9 + instr(substr(`conversation_id`, 11), '-')), `conversation_id`) = `conversation_totals`.`id`) WHERE `id` = iif(NEW.`conversation_id` LIKE 'scenarios-%-%', substr(NEW.`conversation_id`, 1, 9 + instr(substr(NEW.`conversation_id`, 11), '-')), NEW.`conversation_id`); END;
 --> statement-breakpoint
 INSERT INTO `conversation_totals` (`id`, `turns`, `last_at`) SELECT iif(`conversation_id` LIKE 'scenarios-%-%', substr(`conversation_id`, 1, 9 + instr(substr(`conversation_id`, 11), '-')), `conversation_id`), COUNT(*), max(`created_at`) FROM `turns` WHERE true GROUP BY 1 ON CONFLICT (`id`) DO UPDATE SET `turns` = excluded.`turns`, `last_at` = excluded.`last_at`;
 --> statement-breakpoint

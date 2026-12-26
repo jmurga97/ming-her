@@ -14,10 +14,10 @@ const addTurn = (id: string, turnIndex: number, action: string | null, createdAt
   platform.env.DB.prepare(
     "INSERT INTO turns (conversation_id, turn_index, utterance, outcome, action, reply, total_ms, created_at) VALUES (?, ?, '', '', ?, '', 1, ?) ON CONFLICT DO UPDATE SET action = excluded.action, created_at = excluded.created_at",
   ).bind(id, turnIndex, action, createdAt);
-// Turns stored before each of these statements of migration 0004: its first trigger, and its two backfills.
+// Turns stored before each of these statements of migration 0004: its first table, and its two backfills.
 const duringTotals = [
-  [3, "earlier", 1, "lost", 5],
-  [3, "scenarios-1-a", 1, null, 5],
+  [0, "earlier", 1, "lost", 5],
+  [0, "scenarios-1-a", 1, null, 5],
   [6, "earlier", 2, "lost", 6],
   [6, "earlier", 1, "transfer", 4],
   [6, "earlier", 2, "transfer", 3],
@@ -25,18 +25,6 @@ const duringTotals = [
 ] as const;
 
 try {
-  const migrations = new URL("../migrations/", import.meta.url);
-  const files = (await readdir(migrations)).filter((name) => name.endsWith(".sql"));
-  for (const file of files.toSorted()) {
-    const statements = (await readFile(new URL(file, migrations), "utf8")).split("--> statement-breakpoint");
-    for (const [index, statement] of statements.entries()) {
-      if (file.startsWith("0004"))
-        for (const [at, id, turnIndex, action, createdAt] of duringTotals)
-          if (at === index) await addTurn(id, turnIndex, action, createdAt).run();
-      await platform.env.DB.prepare(statement.trim()).run();
-    }
-  }
-
   // The inspector's totals must match a real GROUP BY, and each entry must list its own turns and no others.
   const entry = `CASE WHEN conversation_id LIKE 'scenarios-%-%'
     THEN substr(conversation_id, 1, 9 + instr(substr(conversation_id, 11), '-')) ELSE conversation_id END`;
@@ -68,6 +56,19 @@ try {
       );
     }
   };
+  const migrations = new URL("../migrations/", import.meta.url);
+  const files = (await readdir(migrations)).filter((name) => name.endsWith(".sql"));
+  for (const file of files.toSorted()) {
+    const statements = (await readFile(new URL(file, migrations), "utf8")).split("--> statement-breakpoint");
+    for (const [index, statement] of statements.entries()) {
+      if (file.startsWith("0004"))
+        for (const [at, id, turnIndex, action, createdAt] of duringTotals)
+          if (at === index) await addTurn(id, turnIndex, action, createdAt).run();
+      // A Worker deployed before 0004 counts the turns.
+      if (file.startsWith("0004") && index === 0) await sameAsTurns(["earlier", "scenarios-1"]);
+      await platform.env.DB.prepare(statement.trim()).run();
+    }
+  }
   await sameAsTurns(["earlier", "scenarios-1"]);
   await addTurn("later", 1, "lost", 8).run();
   await sameAsTurns(["later"]);

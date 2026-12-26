@@ -1,8 +1,9 @@
 import { actionTotals, conversationTotals, turns } from "@ming-her/db/schema";
 import { initTRPC, TRPCError } from "@trpc/server";
-import { and, asc, desc, gt, gte, lt, sql } from "drizzle-orm";
+import { and, asc, count, desc, gt, gte, lt, sql } from "drizzle-orm";
 
 import { APOLOGY_FRUSTRATION, MAX_INJECTION, MIN_DEPARTMENT_CONFIDENCE, MIN_INTENT_CONFIDENCE } from "../agent/policy";
+import { untilMigrated } from "../until-migrated";
 
 import type { DrizzleDb } from "@ming-her/db/client";
 
@@ -15,6 +16,17 @@ const RUN_PREFIX = "scenarios-";
 const conversationKey = sql<string>`CASE WHEN ${turns.conversationId} LIKE 'scenarios-%-%'
   THEN substr(${turns.conversationId}, 1, 9 + instr(substr(${turns.conversationId}, 11), '-'))
   ELSE ${turns.conversationId} END`;
+
+function countConversations(db: DrizzleDb) {
+  const lastAt = sql<number>`max(${turns.createdAt})`.mapWith(Number);
+  const groups = db.select({ id: conversationKey, turns: count(), lastAt }).from(turns).groupBy(conversationKey);
+  return groups.orderBy(desc(lastAt), desc(conversationKey)).limit(30);
+}
+
+function countActions(db: DrizzleDb) {
+  const { action } = turns;
+  return db.select({ action, turns: count() }).from(turns).groupBy(action).orderBy(desc(count()), desc(action));
+}
 
 function liveInput(value: unknown): { conversationId?: string } {
   if (value === undefined || value === null) return {};
@@ -34,11 +46,12 @@ export const appRouter = t.router({
   }),
   // Everything the conversation inspector shows, in one round trip; the web polls it every second.
   live: t.procedure.input(liveInput).query(async ({ ctx, input }) => {
-    const groups = await ctx.db
+    const conversationRows = ctx.db
       .select()
       .from(conversationTotals)
       .orderBy(desc(conversationTotals.lastAt), desc(conversationTotals.id))
       .limit(30);
+    const groups = await untilMigrated(conversationRows, () => countConversations(ctx.db));
     const conversations = groups.map((group) => ({
       ...group,
       kind: group.id.startsWith(RUN_PREFIX) ? ("run" as const) : ("call" as const),
@@ -58,11 +71,12 @@ export const appRouter = t.router({
           )
           .orderBy(asc(turns.turnIndex), asc(turns.id))
       : [];
-    const actionCounts = await ctx.db
+    const actionRows = ctx.db
       .select({ action: sql<string | null>`nullif(${actionTotals.action}, '')`, turns: actionTotals.turns })
       .from(actionTotals)
       .where(gt(actionTotals.turns, 0))
       .orderBy(desc(actionTotals.turns), desc(actionTotals.action));
+    const actionCounts = await untilMigrated(actionRows, () => countActions(ctx.db));
     return {
       conversations,
       conversation: conversations.find((conversation) => conversation.id === conversationId) ?? null,

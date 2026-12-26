@@ -34,7 +34,8 @@ export const turns = sqliteTable(
 
 // Turns per inspector entry and per action, so the inspector does not scan turns. The triggers in migration 0004 fill
 // both. Drizzle does not know those triggers: a migration that rebuilds turns must create them again, and nothing here
-// follows a deleted turn or a changed conversation_id. `id` is the router's conversationKey; action "" stands for null.
+// follows a deleted turn or a changed conversation_id: then empty both tables and repeat the last two statements of 0004.
+// `id` is the router's conversationKey; action "" stands for null.
 export const conversationTotals = sqliteTable(
   "conversation_totals",
   {
