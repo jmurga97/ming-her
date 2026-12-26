@@ -39,23 +39,28 @@ class RequestTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_worker_that_never_answers(self):
         cases = {
-            "open": (lambda record: record.start(), [6]),
-            "caller turn": (lambda record: record.turn("Hola", "caller"), [25]),
-            "lookup": (lambda record: record.lookup(), [85]),
+            "open": (lambda record: record.start(), [6, 6]),
+            "caller turn": (lambda record: record.turn("Hola", "caller"), [25, 6]),
+            "lookup": (lambda record: record.lookup(), [85, 6]),
             "event": (lambda record: record.event("silence"), [6, 6]),
+            "held": (lambda record: record.event("held"), [6] * 10),
+            "contacted": (lambda record: record.event("supervisor_contacted"), [6] * 10),
             "closing": (lambda record: record.event("ended"), [25, 25, 25]),
-            "supervisor turn": (lambda record: record.turn("Sí", "supervisor"), [25, 25]),
-            "poll": (lambda record: record.call(), [6, 6, 6]),
+            "supervisor turn": (lambda record: record.turn("Sí", "supervisor"), [25, 25, 25]),
+            "poll": (lambda record: record.call(), [6] * 10),
         }
         for name, (send, limits) in cases.items():
             with self.subTest(name):
                 self.sent.clear()
                 with self.assertRaises(TimeoutError):
-                    await send(self.record(*[TimeoutError()] * 3))
+                    await send(self.record(*[TimeoutError()] * 10))
                 self.assertEqual([limit for limit, _ in self.sent], limits)
 
-    async def test_consultation_survives_one_hung_request(self):
+    async def test_one_hung_request_is_recovered_with_the_same_event(self):
         for send in (
+            lambda record: record.start(),
+            lambda record: record.turn("Hola", "caller"),
+            lambda record: record.lookup(),
             lambda record: record.call(),
             lambda record: record.turn("Sí", "supervisor"),
             lambda record: record.event("supervisor_contacted"),
@@ -63,7 +68,7 @@ class RequestTest(unittest.IsolatedAsyncioTestCase):
             self.sent.clear()
             await send(self.record(TimeoutError()))
             first, second = self.sent
-            self.assertEqual(json.dumps(first), json.dumps(second))
+            self.assertEqual(json.dumps(first[1]), json.dumps(second[1]))
 
     async def test_drops_and_server_errors_retry_with_the_same_event(self):
         for failure in (ServerDisconnectedError(), refused(500)):
