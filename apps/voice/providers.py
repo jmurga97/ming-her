@@ -93,3 +93,29 @@ def elevenlabs(http: ClientSession) -> Synthesizer:
                 yield chunk
 
     return synthesize
+
+
+class FixedLine(str):
+    """Text the Worker marked as the same for every caller. Any edit gives a plain str."""
+
+
+def remembered(synthesize: Synthesizer, limit=64) -> Synthesizer:
+    """Keep the audio of fixed lines in memory. Other text can hold personal data."""
+    recordings = {}
+
+    async def play(text: str):
+        if text in recordings:
+            for chunk in recordings[text]:
+                yield chunk
+            return
+        chunks = []
+        async for chunk in synthesize(text):
+            chunks.append(chunk)
+            yield chunk
+        # An error, a barge-in or a hangup leaves before this point.
+        if isinstance(text, FixedLine) and any(chunks):
+            if len(recordings) >= limit:
+                recordings.pop(next(iter(recordings)))
+            recordings[text] = chunks
+
+    return play

@@ -3,6 +3,8 @@ from uuid import uuid4
 
 from aiohttp import ClientConnectionError, ClientResponseError, ClientTimeout
 
+from providers import FixedLine
+
 # Ming Brain can take a while to reason. The Worker gives up first, at 75 seconds.
 LOOKUP = ClientTimeout(total=85)
 
@@ -25,7 +27,11 @@ class CallRecord:
                     method, self.url + path, json=data, headers=self.headers, **options
                 ) as response:
                     response.raise_for_status()
-                    return await response.json()
+                    result = await response.json()
+                command = result.get("command") or {}
+                if command.get("fixed"):
+                    command["text"] = FixedLine(command["text"])
+                return result
             except (ClientConnectionError, ClientResponseError, TimeoutError) as error:
                 if attempt == 2 or (
                     isinstance(error, ClientResponseError) and error.status < 500

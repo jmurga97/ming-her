@@ -1,5 +1,5 @@
 import { callerDecision, pbxChange, requireState, reviewChange, supervisorTurn, VoiceError } from "./policy";
-import { scenarios } from "./scenarios";
+import { isFixedLine, scenarios } from "./scenarios";
 import {
   callDetail,
   commitChange,
@@ -19,6 +19,7 @@ import type { Delivery, Settings, StoredCall } from "./contracts";
 import type { judgeSupervisor, judgeVoice, selectLine } from "./models";
 import type { Change, Proposal } from "./policy";
 import type { DrizzleDb } from "@ming-her/db/client";
+import type { VoiceCommand } from "@ming-her/db/schema";
 
 type Body = Record<string, unknown>;
 interface Services {
@@ -223,6 +224,12 @@ async function mutate(services: Services, args: { id: string; route: string; bod
   }
 }
 
+// Tells the voice service which audio it can keep. Only in the response: the event stores what was said.
+function markFixed<T extends { command: VoiceCommand }>(result: T) {
+  if (!isFixedLine(result.command.text)) return result;
+  return { ...result, command: { ...result.command, fixed: true } };
+}
+
 async function changeSettings(request: Request, services: Services) {
   const body = await jsonBody(request);
   const selected = scenario(body.scenario);
@@ -240,18 +247,19 @@ async function dispatch(request: Request, services: Services) {
   if (pathname === "/voice/settings" && request.method === "PUT") return changeSettings(request, services);
   if (pathname === "/voice/calls" && request.method === "POST") {
     const body = await jsonBody(request);
-    return openCall(services.db, {
+    const opened = await openCall(services.db, {
       id: identifier(body.id),
       scenario: body.scenario === undefined ? undefined : scenario(body.scenario),
       stt: body.stt === undefined ? undefined : identifier(body.stt),
     });
+    return markFixed(opened);
   }
   const match = /^\/voice\/calls\/([^/]+)(?:\/(turns|events|review|lookup))?$/.exec(pathname);
   if (!match) throw new VoiceError("Ruta desconocida", 404);
   const id = identifier(match[1]);
   if (!match[2] && request.method === "GET") return callDetail(services.db, id);
   if (match[2] && request.method === "POST")
-    return mutate(services, { id, route: match[2], body: await jsonBody(request) });
+    return markFixed(await mutate(services, { id, route: match[2], body: await jsonBody(request) }));
   throw new VoiceError("Método no permitido", 405);
 }
 
