@@ -15,7 +15,8 @@ export function CallSettings({ settings }: { settings: Settings }) {
   const save = useMutation({
     mutationFn: saveSettings,
     onSuccess: ({ settings: saved }) => {
-      client.setQueryData(dashboardQuery.queryKey, (old) => old && { ...old, settings: saved });
+      // The version describes what the Worker sent, not this edit: without it the next poll gets everything.
+      client.setQueryData(dashboardQuery.queryKey, (old) => old && { ...old, settings: saved, version: undefined });
       void client.invalidateQueries({ queryKey: dashboardQuery.queryKey });
     },
   });
