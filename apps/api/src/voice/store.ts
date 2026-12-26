@@ -1,5 +1,5 @@
-import { voiceCalls, voiceEvents, voiceSettings } from "@ming-her/db/schema";
-import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
+import { voiceCalls, voiceEventCounts, voiceEvents, voiceSettings } from "@ming-her/db/schema";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 
 import { CLINIC_MIN, SUPERVISOR_MIN } from "./models";
 import { MIN_CONSULT_CONFIDENCE, VoiceError } from "./policy";
@@ -35,11 +35,7 @@ export async function dashboard(db: DrizzleDb): Promise<Dashboard> {
   const [config, calls, counts] = await Promise.all([
     settings(db),
     db.select().from(voiceCalls).orderBy(desc(voiceCalls.updatedAt)).limit(50),
-    db
-      .select({ kind: voiceEvents.kind, count: count() })
-      .from(voiceEvents)
-      .groupBy(voiceEvents.kind)
-      .orderBy(asc(voiceEvents.kind)),
+    db.select().from(voiceEventCounts).orderBy(asc(voiceEventCounts.kind)),
   ]);
   return { settings: config, calls: calls.map((row) => summary(row)), counts };
 }

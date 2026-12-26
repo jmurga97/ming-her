@@ -1,6 +1,6 @@
 // Exercise the real HTTP handler and a disposable local D1. No provider traffic or persisted dev records.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { mock } from "node:test";
 
 import { createDb } from "@ming-her/db/client";
@@ -72,11 +72,20 @@ async function ok<T = Reply>(response: Promise<Response>): Promise<T> {
   assert.equal(received.status, 200, await received.clone().text());
   return received.json() as Promise<T>;
 }
+const earlierCall = [
+  "INSERT INTO voice_calls VALUES ('earlier', 'staff', 'v1', '', NULL, 'ended', 0, '', NULL, NULL, 0, 0)",
+  `INSERT INTO voice_events VALUES ('earlier', '$open', 0, '{}', 'agent', 'opened', '', '{}', '{"type":"none","text":""}', 0)`,
+];
 
 try {
-  const migration = await readFile(new URL("../migrations/0002_voice_calls.sql", import.meta.url), "utf8");
-  for (const statement of migration.split("--> statement-breakpoint"))
-    await platform.env.DB.prepare(statement.trim()).run();
+  const migrations = new URL("../migrations/", import.meta.url);
+  const files = (await readdir(migrations)).filter((name) => name.endsWith(".sql"));
+  for (const file of files.toSorted()) {
+    // The counters start from the events that already exist.
+    if (file.startsWith("0003")) await platform.env.DB.batch(earlierCall.map((sql) => platform.env.DB.prepare(sql)));
+    for (const statement of (await readFile(new URL(file, migrations), "utf8")).split("--> statement-breakpoint"))
+      await platform.env.DB.prepare(statement.trim()).run();
+  }
   const open = { id: "insurance", stt: "flux" };
   const opened = await ok(call("calls", open));
   assert.deepEqual(await ok(call("calls", open)), opened, "Un reintento abrió otra llamada");
@@ -313,6 +322,10 @@ try {
   assert.equal(count("review_approved"), 2);
   assert.equal(count("transfer_requested"), 4);
   assert.equal(count("transferred"), 1);
+  const real = await platform.env.DB.prepare(
+    "SELECT kind, COUNT(*) AS count FROM voice_events GROUP BY kind ORDER BY kind",
+  ).all();
+  assert.deepEqual(board.counts, real.results, "Los contadores no coinciden con los eventos");
   for (const id of ["insurance", "decline", "sales", "person", "spoken", "clinic", "staff"]) {
     const detail = await ok<CallDetail>(call(`calls/${id}`));
     console.log(`D1 ${id} (${detail.call.policyVersion}): ${detail.events.map((event) => event.kind).join(" → ")}`);

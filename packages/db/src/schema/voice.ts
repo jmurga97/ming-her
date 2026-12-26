@@ -82,3 +82,10 @@ export const voiceEvents = sqliteTable(
     uniqueIndex("voice_events_revision").on(table.callId, table.revision),
   ],
 );
+
+// Events per kind, so the dashboard does not scan voice_events. The insert trigger in migration 0003 fills it.
+// Drizzle does not know that trigger: a migration that rebuilds voice_events must create it again.
+export const voiceEventCounts = sqliteTable("voice_event_counts", {
+  kind: text("kind").primaryKey(),
+  count: integer("count").notNull(),
+});
