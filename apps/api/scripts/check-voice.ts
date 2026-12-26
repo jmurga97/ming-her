@@ -81,8 +81,11 @@ try {
   const migrations = new URL("../migrations/", import.meta.url);
   const files = (await readdir(migrations)).filter((name) => name.endsWith(".sql"));
   for (const file of files.toSorted()) {
-    // The counters start from the events that already exist.
-    if (file.startsWith("0003")) await platform.env.DB.batch(earlierCall.map((sql) => platform.env.DB.prepare(sql)));
+    if (file.startsWith("0003")) {
+      // The counters start from the events that already exist, and a Worker deployed before them counts the rows.
+      await platform.env.DB.batch(earlierCall.map((sql) => platform.env.DB.prepare(sql)));
+      assert.deepEqual((await ok<Dashboard>(call("dashboard"))).counts, [{ kind: "opened", count: 1 }]);
+    }
     for (const statement of (await readFile(new URL(file, migrations), "utf8")).split("--> statement-breakpoint"))
       await platform.env.DB.prepare(statement.trim()).run();
   }
