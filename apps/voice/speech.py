@@ -1,9 +1,12 @@
 import asyncio
+import copy
 import time
 from contextlib import asynccontextmanager
+from functools import cache
 from uuid import uuid4
 
 from aiohttp import WSMsgType
+from pipecat.audio.vad import silero
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import (
     InputAudioRawFrame,
@@ -32,6 +35,20 @@ from pipecat.turns.user_turn_strategies import (
 from pipecat.workers.runner import WorkerRunner
 
 from providers import RATE, Synthesizer
+
+# Every SileroVADAnalyzer reads the model from disk and builds a new ONNX session, on the event loop that
+# carries every call's audio. The session can be shared; only the recurrent state belongs to one channel.
+# This replaces a Pipecat internal: check it when upgrading pipecat-ai.
+_load_vad_model = cache(silero.SileroOnnxModel)
+
+
+def _vad_model(path, force_onnx_cpu=True):
+    model = copy.copy(_load_vad_model(path, force_onnx_cpu))
+    model.reset_states()
+    return model
+
+
+silero.SileroOnnxModel = _vad_model
 
 
 class Speech:
