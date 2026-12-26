@@ -38,10 +38,11 @@ function countEvents(db: DrizzleDb) {
 }
 
 export async function dashboard(db: DrizzleDb): Promise<Dashboard> {
+  const totals = db.select().from(voiceEventCounts).orderBy(asc(voiceEventCounts.kind));
   const [config, calls, counts] = await Promise.all([
     settings(db),
     db.select().from(voiceCalls).orderBy(desc(voiceCalls.updatedAt)).limit(50),
-    untilMigrated(db.select().from(voiceEventCounts).orderBy(asc(voiceEventCounts.kind)), () => countEvents(db)),
+    untilMigrated(totals, () => countEvents(db)),
   ]);
   return { settings: config, calls: calls.map((row) => summary(row)), counts };
 }
