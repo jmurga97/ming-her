@@ -5,12 +5,14 @@ import re
 from collections.abc import AsyncIterator, Callable
 from urllib.parse import quote
 
-from aiohttp import ClientSession
+from aiohttp import ClientSession, ClientTimeout
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.deepgram.stt import DeepgramSTTService
 from pipecat.transcriptions.language import Language
 
 RATE = 16000
+# Speech downloads at the pace it is heard: limit each wait, not the whole answer.
+SPEECH = ClientTimeout(total=None, connect=25, sock_read=25)
 Synthesizer = Callable[[str], AsyncIterator[bytes]]
 
 
@@ -67,6 +69,7 @@ def aura(http: ClientSession) -> Synthesizer:
             headers=headers,
             params=params,
             json={"text": spoken_amounts(text)},
+            timeout=SPEECH,
         ) as response:
             response.raise_for_status()
             async for chunk in response.content.iter_chunked(3200):
@@ -87,6 +90,7 @@ def elevenlabs(http: ClientSession) -> Synthesizer:
             headers=headers,
             params={"output_format": "pcm_16000"},
             json={"text": text, "model_id": "eleven_flash_v2_5", "language_code": "es"},
+            timeout=SPEECH,
         ) as response:
             response.raise_for_status()
             async for chunk in response.content.iter_chunked(3200):
