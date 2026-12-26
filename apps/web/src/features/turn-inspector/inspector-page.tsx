@@ -127,7 +127,8 @@ export function InspectorPage() {
   const query = useQuery(
     trpc.live.queryOptions(
       { conversationId: live ? undefined : conversationId },
-      { refetchInterval: 1000, placeholderData: keepPreviousData },
+      // Paused on a past turn, only the conversation list still needs to move.
+      { refetchInterval: live ? 1000 : 10_000, placeholderData: keepPreviousData },
     ),
   );
   const data = query.data;
