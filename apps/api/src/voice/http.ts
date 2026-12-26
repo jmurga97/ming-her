@@ -60,6 +60,11 @@ function waitValue(value: unknown) {
   return value;
 }
 
+// The revision a tab already has. No call is ever at -1, so anything else gets the full answer.
+function sinceValue(value: string | null) {
+  return value && /^\d{1,9}$/.test(value) ? Number(value) : -1;
+}
+
 async function jsonBody(request: Request): Promise<Body> {
   if (request.headers.get("content-type")?.split(";")[0] !== "application/json")
     throw new VoiceError("Se requiere application/json", 415);
@@ -235,7 +240,7 @@ async function changeSettings(request: Request, services: Services) {
 }
 
 async function dispatch(request: Request, services: Services) {
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
   if (pathname === "/voice/dashboard" && request.method === "GET") return dashboard(services.db);
   if (pathname === "/voice/settings" && request.method === "PUT") return changeSettings(request, services);
   if (pathname === "/voice/calls" && request.method === "POST") {
@@ -249,7 +254,7 @@ async function dispatch(request: Request, services: Services) {
   const match = /^\/voice\/calls\/([^/]+)(?:\/(turns|events|review|lookup))?$/.exec(pathname);
   if (!match) throw new VoiceError("Ruta desconocida", 404);
   const id = identifier(match[1]);
-  if (!match[2] && request.method === "GET") return callDetail(services.db, id);
+  if (!match[2] && request.method === "GET") return callDetail(services.db, id, sinceValue(searchParams.get("since")));
   if (match[2] && request.method === "POST")
     return mutate(services, { id, route: match[2], body: await jsonBody(request) });
   throw new VoiceError("Método no permitido", 405);

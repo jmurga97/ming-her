@@ -4,8 +4,10 @@ import { readFile } from "node:fs/promises";
 import { mock } from "node:test";
 
 import { createDb } from "@ming-her/db/client";
+import { turns } from "@ming-her/db/schema";
 import { getPlatformProxy } from "wrangler";
 
+import { appRouter } from "../src/trpc/router";
 import { quickAnswer } from "../src/voice/brain";
 import { handleVoice } from "../src/voice/http";
 import { heardTurns, selectLine } from "../src/voice/models";
@@ -74,9 +76,11 @@ async function ok<T = Reply>(response: Promise<Response>): Promise<T> {
 }
 
 try {
-  const migration = await readFile(new URL("../migrations/0002_voice_calls.sql", import.meta.url), "utf8");
-  for (const statement of migration.split("--> statement-breakpoint"))
-    await platform.env.DB.prepare(statement.trim()).run();
+  for (const name of ["0000_turns", "0001_receptionist_last_said", "0002_voice_calls"]) {
+    const migration = await readFile(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8");
+    for (const statement of migration.split("--> statement-breakpoint"))
+      await platform.env.DB.prepare(statement.trim()).run();
+  }
   const open = { id: "insurance", stt: "flux" };
   const opened = await ok(call("calls", open));
   assert.deepEqual(await ok(call("calls", open)), opened, "Un reintento abrió otra llamada");
@@ -114,6 +118,12 @@ try {
   assert.equal(pending.events.find((event) => event.eventId === "one")?.details.waitMs, 812);
   assert.equal(pending.thresholds.supervisor.answer, 0.6);
   assert.equal((await post("review", { eventId: "no-request", decision: "approved" })).status, 400);
+  // An open panel sends the revision it has: null while it is current, and everything in any other case.
+  const { revision } = pending.call;
+  assert.equal(await ok(call(`${parent}?since=${revision}`)), null, "Un sondeo sin cambios reenvió la llamada");
+  for (const since of [revision - 1, revision + 1, "", "x", "-1", "1e0", "NaN"])
+    assert.deepEqual(await ok(call(`${parent}?since=${since}`)), pending, `since=${since} perdió la llamada`);
+  assert.equal((await call("calls/unknown?since=0")).status, 404);
   assert.equal(pending.caseFile?.policy, "HOG-20481");
   const both = await Promise.all([
     post("review", approve),
@@ -307,6 +317,53 @@ try {
   await search({ VOICE_SECRET: "x" }, "clinic");
   assert.deepEqual(sent, ["Bearer staff", "Bearer clinic"]);
   brainStub.mock.restore();
+
+  // The inspector polls the same way. A retried turn replaces its row and must count as a change.
+  const live = appRouter.createCaller({ db }).live;
+  const say = (turnIndex: number, reply: string) => {
+    const row = { conversationId: "conv", turnIndex, utterance: "Hola", outcome: "reply", reply, totalMs: 1 };
+    return db
+      .insert(turns)
+      .values(row)
+      .onConflictDoUpdate({ target: [turns.conversationId, turns.turnIndex], set: row });
+  };
+  const seen = async (since?: unknown) => {
+    const data = await live({ conversationId: "conv", since: since as number });
+    return data && { version: data.version, replies: data.turns.map((row) => row.reply) };
+  };
+  assert.deepEqual(await seen(), { version: null, replies: [] });
+  await say(1, "a");
+  await say(2, "b");
+  const before = await seen();
+  assert.equal(await seen(before?.version), null, "Un sondeo sin cambios reenvió la conversación");
+  await say(1, "c");
+  const rewritten = await seen(before?.version);
+  assert.deepEqual(rewritten?.replies, ["c", "b"], "Un turno reescrito no llegó al panel");
+  for (const since of [undefined, null, "3", Number(rewritten?.version) + 1])
+    assert.deepEqual(await seen(since), rewritten, `since=${since} perdió la conversación`);
+  // A turn written just before or just after the version is read must not be hidden from the next poll.
+  for (const [turnIndex, writeFirst] of [
+    [3, true],
+    [4, false],
+  ] as const) {
+    const racing = Object.create(db) as typeof db;
+    racing.get = (async (query: Parameters<typeof db.get>[0]) => {
+      if (writeFirst) await say(turnIndex, "d");
+      const row = await db.get(query);
+      if (!writeFirst) await say(turnIndex, "d");
+      return row;
+    }) as typeof db.get;
+    const raced = await appRouter.createCaller({ db: racing }).live({ conversationId: "conv" });
+    const shown = (await seen(raced?.version))?.replies.length ?? raced?.turns.length;
+    assert.equal(shown, turnIndex, "Se perdió un turno simultáneo");
+  }
+  // Without the counter every poll gets the full answer.
+  const blind = Object.create(db) as typeof db;
+  blind.get = (() => Promise.reject(new Error("not authorized"))) as unknown as typeof db.get;
+  const full = await appRouter
+    .createCaller({ db: blind })
+    .live({ conversationId: "conv", since: rewritten?.version ?? undefined });
+  assert.deepEqual([full?.version, full?.turns.length], [null, 4]);
 
   const board: Dashboard = await ok<Dashboard>(call("dashboard"));
   const count = (kind: string) => board.counts.find((row) => row.kind === kind)?.count;

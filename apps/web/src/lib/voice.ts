@@ -22,7 +22,13 @@ export const dashboardQuery = queryOptions({
 export function callQuery(id: string) {
   return queryOptions({
     queryKey: ["voice", "calls", id],
-    queryFn: () => request<CallDetail>(`calls/${encodeURIComponent(id)}`),
+    // The Worker answers null while the call is still at the revision this tab sent.
+    queryFn: async ({ client, queryKey }) => {
+      const previous = client.getQueryData<CallDetail>(queryKey);
+      const since = previous ? `?since=${previous.call.revision}` : "";
+      const next = await request<CallDetail | null>(`calls/${encodeURIComponent(id)}${since}`);
+      return (next ?? previous) as CallDetail;
+    },
     refetchInterval: 1000,
   });
 }
