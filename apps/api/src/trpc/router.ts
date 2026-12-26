@@ -1,6 +1,6 @@
 import { turns } from "@ming-her/db/schema";
 import { initTRPC, TRPCError } from "@trpc/server";
-import { asc, count, desc, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, lt, or, sql } from "drizzle-orm";
 
 import { APOLOGY_FRUSTRATION, MAX_INJECTION, MIN_DEPARTMENT_CONFIDENCE, MIN_INTENT_CONFIDENCE } from "../agent/policy";
 
@@ -14,6 +14,14 @@ const RUN_PREFIX = "scenarios-";
 const conversationKey = sql<string>`CASE WHEN ${turns.conversationId} LIKE 'scenarios-%-%'
   THEN substr(${turns.conversationId}, 1, 9 + instr(substr(${turns.conversationId}, 11), '-'))
   ELSE ${turns.conversationId} END`;
+
+// Matches the same rows as `conversationKey = id`, in a form the (conversation_id, turn_index) index can serve.
+function inConversation(id: string) {
+  const own = eq(turns.conversationId, id);
+  if (!id.startsWith(RUN_PREFIX)) return own;
+  // "." is the character after "-", so this range is every `<run>-<case>`.
+  return or(own, and(gte(turns.conversationId, `${id}-`), lt(turns.conversationId, `${id}.`)));
+}
 
 function liveInput(value: unknown): { conversationId?: string } {
   if (value === undefined || value === null) return {};
@@ -49,7 +57,7 @@ export const appRouter = t.router({
       ? await ctx.db
           .select()
           .from(turns)
-          .where(sql`${conversationKey} = ${conversationId}`)
+          .where(inConversation(conversationId))
           .orderBy(asc(turns.turnIndex), asc(turns.id))
       : [];
     const actionCounts = await ctx.db
