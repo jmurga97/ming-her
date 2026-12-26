@@ -43,6 +43,7 @@ class RequestTest(unittest.IsolatedAsyncioTestCase):
             "caller turn": (lambda record: record.turn("Hola", "caller"), [25]),
             "lookup": (lambda record: record.lookup(), [85]),
             "event": (lambda record: record.event("silence"), [6, 6]),
+            "closing": (lambda record: record.event("ended"), [25, 25, 25]),
             "supervisor turn": (lambda record: record.turn("Sí", "supervisor"), [25, 25]),
             "poll": (lambda record: record.call(), [6, 6, 6]),
         }

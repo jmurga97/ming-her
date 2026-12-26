@@ -88,8 +88,11 @@ class CallRecord:
         data = {"kind": kind, "eventId": str(uuid4())}
         if detail:
             data["detail"] = detail
+        # The caller has already gone: the closing record can wait for a Worker that recovers.
+        closing = kind in ("ended", "failed")
+        limits = {"timeout": TURN, "waits": 3} if closing else {}
         try:
-            return await self.request("POST", f"/{self.id}/events", data)
+            return await self.request("POST", f"/{self.id}/events", data, **limits)
         except (ClientError, TimeoutError):
             if kind != "transferred":
                 raise
