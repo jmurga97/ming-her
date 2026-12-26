@@ -33,6 +33,9 @@ from pipecat.workers.runner import WorkerRunner
 
 from providers import RATE, Synthesizer
 
+# Seconds of speech sent before they are heard. Asterisk silently drops what exceeds 20.
+AHEAD = 10
+
 
 class Speech:
     def __init__(self, socket, synthesize: Synthesizer):
@@ -118,9 +121,15 @@ class Speech:
         async with asyncio.timeout(90):
             await self.socket.send_json({"command": "START_MEDIA_BUFFERING"})
             received = False
+            clock = asyncio.get_running_loop().time
+            heard_at = 0
             async for chunk in self.synthesize(text):
+                # Even with nothing to wait for, this lets receive() see a MEDIA_XOFF.
+                await asyncio.sleep(heard_at - clock() - AHEAD)
                 await self.writable.wait()
                 await self.socket.send_bytes(chunk)
+                # If speech arrives late, playout resumes from now.
+                heard_at = max(heard_at, clock()) + len(chunk) / (RATE * 2)
                 received |= bool(chunk)
                 self.audible = received
             if not received:

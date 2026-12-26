@@ -1,5 +1,6 @@
 import asyncio
 import random
+import selectors
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -16,7 +17,7 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameProcessor
 
 from providers import STT
-from speech import SpeechEnd, conversation, turn_rules
+from speech import Speech, SpeechEnd, conversation, turn_rules
 
 
 class Socket:
@@ -89,6 +90,114 @@ class LoudnessVAD(VADAnalyzer):
 
 async def tone(_):
     yield bytes(640)
+
+
+class AsteriskSocket(Socket):
+    """chan_websocket: plays a 20 ms frame at a time and drops those above 1000."""
+
+    def __init__(self):
+        super().__init__()
+        self.clock = asyncio.get_running_loop().time
+        self.empty_at = 0
+        self.sent = 0
+        self.kept = bytearray()
+        self.paused = False
+
+    def queued(self):
+        return (self.empty_at - self.clock()) / 0.02
+
+    def event(self, delay, **event):
+        message = SimpleNamespace(type=WSMsgType.TEXT, json=lambda: event)
+        loop = asyncio.get_running_loop()
+        loop.call_later(delay, self.incoming.put_nowait, message)
+
+    async def send_bytes(self, data):
+        self.sent += len(data)
+        for start in range(0, len(data), 640):
+            if self.queued() < 1000:
+                self.kept += data[start : start + 640]
+                self.empty_at = max(self.empty_at, self.clock()) + 0.02
+        if self.queued() >= 900 and not self.paused:
+            self.paused = True
+            self.event(0, event="MEDIA_XOFF")
+            asyncio.get_running_loop().call_later(
+                (self.queued() - 800) * 0.02, self.resume
+            )
+
+    def resume(self):
+        self.paused = False
+        self.event(0, event="MEDIA_XON")
+
+    async def send_json(self, data):
+        await super().send_json(data)
+        if data["command"] == "STOP_MEDIA_BUFFERING":
+            self.event(
+                max(0, self.empty_at - self.clock()),
+                event="MEDIA_BUFFERING_COMPLETED",
+                correlation_id=data["correlation_id"],
+            )
+
+
+class SkipWaiting(selectors.DefaultSelector):
+    """Jumps the clock to the next timer, so that minutes of speech take no time."""
+
+    skipped = 0
+
+    def select(self, timeout=None):
+        self.skipped += max(0, timeout or 0)
+        return super().select(0)
+
+
+def without_waiting(test):
+    selector = SkipWaiting()
+    loop = asyncio.SelectorEventLoop(selector)
+    clock = loop.time
+    loop.time = lambda: clock() + selector.skipped
+    with asyncio.Runner(loop_factory=lambda: loop) as runner:
+        return runner.run(test)
+
+
+class LongSpeechTest(unittest.TestCase):
+    def test_every_byte_of_a_long_line_is_played(self):
+        async def play(seconds, late):
+            speech_audio = random.Random(0).randbytes(seconds * 32000)
+
+            async def synthesize(_):
+                for start in range(0, len(speech_audio), 3200):
+                    # Speech that stalls must not count as heard.
+                    if late and start == 32000:
+                        await asyncio.sleep(late)
+                    yield speech_audio[start : start + 3200]
+
+            socket = AsteriskSocket()
+            speech = Speech(socket, synthesize)
+            receiver = asyncio.create_task(speech.receive(None))
+            self.assertEqual(await speech.say("Mensaje"), "played")
+            self.assertEqual(bytes(socket.kept), speech_audio)
+            receiver.cancel()
+
+        for seconds, late in ((9, 0), (30, 0), (80, 0), (40, 20)):
+            with self.subTest(seconds=seconds, late=late):
+                without_waiting(play(seconds, late))
+
+    def test_interruption_while_the_line_is_held_back(self):
+        async def interrupt():
+            async def synthesize(_):
+                for _ in range(600):
+                    yield bytes(3200)
+
+            socket = AsteriskSocket()
+            speech = Speech(socket, synthesize)
+            speaking = asyncio.create_task(speech.say("Mensaje", interruptible=True))
+            await asyncio.sleep(5)
+            # Five seconds heard, ten waiting in Asterisk and the rest still here.
+            self.assertAlmostEqual(socket.sent / 32000, 15, delta=0.2)
+            speech.start_turn()
+            async with asyncio.timeout(0.1):
+                self.assertEqual(await speaking, "interrupted")
+            self.assertEqual(socket.commands[-1], {"command": "FLUSH_MEDIA"})
+
+        without_waiting(interrupt())
 
 
 class SpeechTest(unittest.IsolatedAsyncioTestCase):
