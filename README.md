@@ -80,6 +80,7 @@ bun run lint
 bun run smoke # Con bun run dev ejecutándose en otra terminal
 bun run --cwd apps/api check:policy
 bun run --cwd apps/api check:voice
+bun run --cwd apps/api check:inspector
 ```
 
 Las pruebas de `apps/voice` están en [pruebas y medición](docs/POC/pruebas-y-medicion.md).

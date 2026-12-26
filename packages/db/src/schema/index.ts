@@ -1,8 +1,7 @@
 import { sql } from "drizzle-orm";
-import { integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 // One row per final caller turn. A retried request for the same turn replaces the row.
-// Action counters are `SELECT action, COUNT(*) FROM turns GROUP BY action`.
 export const turns = sqliteTable(
   "turns",
   {
@@ -32,5 +31,23 @@ export const turns = sqliteTable(
   },
   (table) => [uniqueIndex("turns_conversation_turn").on(table.conversationId, table.turnIndex)],
 );
+
+// Turns per inspector entry and per action, so the inspector does not scan turns. The triggers in migration 0004 fill
+// both. Drizzle does not know those triggers: a migration that rebuilds turns must create them again, and nothing here
+// follows a deleted turn or a changed conversation_id. `id` is the router's conversationKey; action "" stands for null.
+export const conversationTotals = sqliteTable(
+  "conversation_totals",
+  {
+    id: text("id").primaryKey(),
+    turns: integer("turns").notNull(),
+    lastAt: integer("last_at").notNull(),
+  },
+  (table) => [index("conversation_totals_last").on(table.lastAt)],
+);
+
+export const actionTotals = sqliteTable("action_totals", {
+  action: text("action").primaryKey(),
+  turns: integer("turns").notNull(),
+});
 
 export * from "./voice";

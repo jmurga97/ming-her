@@ -20,6 +20,7 @@
     "scenarios": "bun --env-file=.dev.vars scripts/run-scenarios.ts",
     "check:policy": "bun scripts/check-policy.ts",
     "check:voice": "bun scripts/check-voice.ts",
+    "check:inspector": "bun scripts/check-inspector.ts",
     "connect:brain": "bun scripts/connect-brain.ts",
     "compare": "bun build scripts/compare-decisions.ts --target=node --packages=external --outfile=dist/compare.mjs && node --env-file=.dev.vars dist/compare.mjs"
   },
