@@ -1,10 +1,13 @@
 import asyncio
 import time
 from contextlib import asynccontextmanager
+from copy import copy
+from functools import cache
 from uuid import uuid4
 
 from aiohttp import WSMsgType
-from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.audio.vad import silero
+from pipecat.audio.vad.silero import SileroOnnxModel, SileroVADAnalyzer
 from pipecat.frames.frames import (
     InputAudioRawFrame,
     VADUserStartedSpeakingFrame,
@@ -146,6 +149,22 @@ class SpeechEnd(FrameProcessor):
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
             self.speech.quiet_at = frame.timestamp - frame.stop_secs
         await self.push_frame(frame, direction)
+
+
+load_model = cache(SileroOnnxModel)
+
+
+def shared_model(path, **options):
+    """One ONNX session per process; what it remembers of a voice stays with its call."""
+    model = copy(load_model(path, **options))
+    model.reset_states()
+    return model
+
+
+# Pipecat reads the whole model for every analyzer, and all live calls wait meanwhile.
+silero.SileroOnnxModel = shared_model
+# Read it before the first call does.
+SileroVADAnalyzer(sample_rate=RATE)
 
 
 def turn_rules(stt):
