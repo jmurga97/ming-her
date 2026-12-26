@@ -40,14 +40,14 @@ class Socket:
     def audio_in(self, data=bytes(640)):
         self.incoming.put_nowait(SimpleNamespace(type=WSMsgType.BINARY, data=data))
 
-    def played(self, correlation_id):
-        def message():
-            return {
-                "event": "MEDIA_BUFFERING_COMPLETED",
-                "correlation_id": correlation_id,
-            }
+    def event(self, name, **data):
+        message = {"event": name, **data}
+        self.incoming.put_nowait(
+            SimpleNamespace(type=WSMsgType.TEXT, json=lambda: message)
+        )
 
-        self.incoming.put_nowait(SimpleNamespace(type=WSMsgType.TEXT, json=message))
+    def played(self, correlation_id):
+        self.event("MEDIA_BUFFERING_COMPLETED", correlation_id=correlation_id)
 
 
 class SyntheticSTT(FrameProcessor):
@@ -66,6 +66,32 @@ class SyntheticSTT(FrameProcessor):
                 await self.push_frame(
                     TranscriptionFrame("la prima", "", "", finalized=True)
                 )
+
+
+class SlowSTT(SyntheticSTT):
+    """Connects when told to, as Deepgram does: setup() holds the pipeline."""
+
+    def __init__(self):
+        super().__init__()
+        self.connected = asyncio.Event()
+        self.heard = []
+
+    async def setup(self, setup):
+        await super().setup(setup)
+        await self.connected.wait()
+
+    async def process_frame(self, frame, direction):
+        if isinstance(frame, InputAudioRawFrame):
+            self.heard.append(frame.audio)
+        await super().process_frame(frame, direction)
+
+
+class RefusedSTT(SlowSTT):
+    async def setup(self, setup):
+        await FrameProcessor.setup(self, setup)
+        await self.connected.wait()
+        await self.push_error(error_msg="401")
+        await asyncio.Event().wait()
 
 
 class WordlessSTT(FrameProcessor):
@@ -183,3 +209,93 @@ class SpeechTest(unittest.IsolatedAsyncioTestCase):
             speech.turns.put_nowait("otra cosa")
             self.assertEqual(await speech.say("Tarde", interruptible=True), "unheard")
             self.assertEqual(len(socket.commands), sent)
+
+    async def test_the_agent_speaks_and_listens_while_the_recognizer_connects(self):
+        socket, stt = Socket(), SlowSTT()
+        async with (
+            asyncio.timeout(10),
+            conversation(socket, lambda: stt, tone) as speech,
+        ):
+            socket.event("MEDIA_XOFF")
+            while speech.writable.is_set():
+                await asyncio.sleep(0)
+            speaking = asyncio.create_task(speech.say("Saludo"))
+            await asyncio.sleep(0.05)
+            self.assertEqual(socket.audio, [])
+            socket.event("MEDIA_XON")
+            while len(socket.commands) < 2:
+                await asyncio.sleep(0)
+            socket.played(socket.commands[-1]["correlation_id"])
+            self.assertEqual(await speaking, "played")
+
+            # The caller answers a deaf agent: it is not silence and nothing is lost.
+            waiting = asyncio.create_task(speech.next_turn(0.5))
+            said = [bytes([index]) * 640 for index in range(100)]
+            for packet in said:
+                socket.audio_in(packet)
+            await asyncio.sleep(0.7)
+            self.assertFalse(waiting.done())
+            self.assertEqual(stt.heard, [])
+            stt.connected.set()
+            self.assertTrue((await waiting).startswith("la prima"))
+            self.assertEqual(stt.heard, said)
+
+    async def test_the_first_words_wait_for_the_listeners_audio(self):
+        for sends_audio in (True, False):
+            with self.subTest(sends_audio=sends_audio):
+                socket = Socket()
+                async with (
+                    asyncio.timeout(10),
+                    conversation(socket, WordlessSTT, tone) as speech,
+                ):
+                    speaking = asyncio.create_task(speech.say("Saludo"))
+                    await asyncio.sleep(0.2)
+                    self.assertEqual(socket.audio, [])
+                    if sends_audio:
+                        socket.audio_in()
+                    await asyncio.sleep(0.1 if sends_audio else 0.5)
+                    self.assertEqual(socket.audio, [bytes(640)])
+                    socket.played(socket.commands[-1]["correlation_id"])
+                    self.assertEqual(await speaking, "played")
+
+    async def test_words_from_before_the_connection_interrupt_the_greeting(self):
+        socket, stt = Socket(), SlowSTT()
+        async with (
+            asyncio.timeout(10),
+            conversation(socket, lambda: stt, tone) as speech,
+        ):
+            speaking = asyncio.create_task(speech.say("Saludo", interruptible=True))
+            while len(socket.commands) < 2:
+                await asyncio.sleep(0)
+            socket.audio_in()
+            await asyncio.sleep(0.05)
+            self.assertFalse(speaking.done())
+            stt.connected.set()
+            self.assertEqual(await speaking, "interrupted")
+            self.assertEqual(socket.commands[-1], {"command": "FLUSH_MEDIA"})
+
+    async def test_refusal_or_hangup_while_connecting_leaves_nothing_behind(self):
+        async def call(stt, socket):
+            async with conversation(socket, lambda: stt, tone) as speech:
+                await speech.say("Saludo", interruptible=True)
+
+        before = asyncio.all_tasks()
+        for stt, error in (
+            (RefusedSTT(), ExceptionGroup),
+            (SlowSTT(), asyncio.CancelledError),
+        ):
+            with self.subTest(type(stt).__name__):
+                socket = Socket()
+                calling = asyncio.create_task(call(stt, socket))
+                async with asyncio.timeout(3):
+                    while len(socket.commands) < 2:
+                        await asyncio.sleep(0)
+                if isinstance(stt, RefusedSTT):
+                    stt.connected.set()
+                else:
+                    calling.cancel()
+                async with asyncio.timeout(3):
+                    with self.assertRaises(error):
+                        await calling
+                await asyncio.sleep(0)
+                self.assertEqual(asyncio.all_tasks(), before)

@@ -39,6 +39,10 @@ class Speech:
         self.socket = socket
         self.synthesize = synthesize
         self.turns = asyncio.Queue()
+        # Set once the recognizer listens. The agent can already speak before.
+        self.ready = asyncio.Event()
+        # Set by the listener's first audio. Before it, a phone or its NAT can drop ours.
+        self.audio_open = asyncio.Event()
         self.writable = asyncio.Event()
         self.writable.set()
         self.played = asyncio.Event()
@@ -52,8 +56,11 @@ class Speech:
         self.wait_ms = None
 
     async def receive(self, worker):
+        # A phone can send nothing at all, as when muted.
+        asyncio.get_running_loop().call_later(0.5, self.audio_open.set)
         async for message in self.socket:
             if message.type == WSMsgType.BINARY:
+                self.audio_open.set()
                 await worker.queue_frame(InputAudioRawFrame(message.data, RATE, 1))
             elif message.type == WSMsgType.TEXT:
                 event = message.json()
@@ -74,6 +81,8 @@ class Speech:
             self.playback.cancel()
 
     async def next_turn(self, silence):
+        # Nobody is silent while the recognizer cannot hear them yet.
+        await self.ready.wait()
         while True:
             try:
                 return await asyncio.wait_for(self.turns.get(), timeout=silence)
@@ -120,6 +129,7 @@ class Speech:
             received = False
             async for chunk in self.synthesize(text):
                 await self.writable.wait()
+                await self.audio_open.wait()
                 await self.socket.send_bytes(chunk)
                 received |= bool(chunk)
                 self.audible = received
@@ -149,11 +159,13 @@ class SpeechEnd(FrameProcessor):
 
 
 def turn_rules(stt):
+    # Speech cancels the playback itself. A pipeline interruption would also drop the
+    # final text when it comes right behind the first words, as after a slow connection.
     if isinstance(stt, DeepgramFluxSTTService):
-        return ExternalUserTurnStrategies()
+        return ExternalUserTurnStrategies(enable_interruptions=False)
     return UserTurnStrategies(
         # Words open a turn. With VAD a cough would cut the agent off.
-        start=[TranscriptionUserTurnStartStrategy()],
+        start=[TranscriptionUserTurnStartStrategy(enable_interruptions=False)],
         stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.6)],
     )
 
@@ -177,7 +189,6 @@ async def conversation(socket, stt_factory, synthesize):
         idle_timeout_secs=None,
     )
     runner = WorkerRunner(handle_sigint=False)
-    ready = asyncio.Event()
     error = asyncio.Event()
 
     @user.event_handler("on_user_turn_started")
@@ -196,11 +207,15 @@ async def conversation(socket, stt_factory, synthesize):
 
     @worker.event_handler("on_pipeline_started")
     async def on_started(_, frame):
-        ready.set()
+        speech.ready.set()
 
     @worker.event_handler("on_pipeline_error")
     async def on_error(_, frame):
         error.set()
+
+    async def limit_start():
+        async with asyncio.timeout(20):
+            await speech.ready.wait()
 
     async def guard_pipeline():
         await error.wait()
@@ -209,16 +224,16 @@ async def conversation(socket, stt_factory, synthesize):
     await runner.add_workers(worker)
     async with asyncio.TaskGroup() as group:
         running = group.create_task(runner.run())
-        guard = group.create_task(guard_pipeline())
-        receiver = None
+        helpers = [
+            group.create_task(guard_pipeline()),
+            group.create_task(limit_start()),
+            # Until the recognizer connects, the worker keeps the audio in order.
+            group.create_task(speech.receive(worker)),
+        ]
         try:
-            async with asyncio.timeout(20):
-                await ready.wait()
-            receiver = group.create_task(speech.receive(worker))
             yield speech
         finally:
-            guard.cancel()
-            if receiver:
-                receiver.cancel()
+            for helper in helpers:
+                helper.cancel()
             if not running.done():
                 await runner.cancel()
