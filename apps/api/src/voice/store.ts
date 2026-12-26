@@ -1,5 +1,5 @@
 import { voiceCalls, voiceEvents, voiceSettings } from "@ming-her/db/schema";
-import { and, asc, count, desc, eq, getTableColumns, inArray, ne } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, inArray, ne, sql } from "drizzle-orm";
 
 import { CLINIC_MIN, SUPERVISOR_MIN } from "./models";
 import { MIN_CONSULT_CONFIDENCE, VoiceError } from "./policy";
@@ -10,9 +10,16 @@ import type { CallDetail, Dashboard, Settings, StoredCall, VoiceCall, VoiceEvent
 import type { Change } from "./policy";
 import type { DrizzleDb } from "@ming-her/db/client";
 
-export async function settings(db: DrizzleDb): Promise<Settings> {
-  const row = await db.select().from(voiceSettings).where(eq(voiceSettings.id, 1)).get();
+function settingsQuery(db: DrizzleDb) {
+  return db.select().from(voiceSettings).where(eq(voiceSettings.id, 1));
+}
+
+function toSettings(row: typeof voiceSettings.$inferSelect | undefined): Settings {
   return row ? { scenario: row.scenario, reactorPrompt: row.reactorPrompt } : initialSettings;
+}
+
+export async function settings(db: DrizzleDb): Promise<Settings> {
+  return toSettings(await settingsQuery(db).get());
 }
 
 export async function saveSettings(db: DrizzleDb, value: Settings) {
@@ -31,9 +38,27 @@ function visibleEvent({ requestKey: _key, callId: _callId, ...event }: typeof vo
   return event;
 }
 
-export async function dashboard(db: DrizzleDb): Promise<Dashboard> {
-  const [config, calls, counts] = await Promise.all([
-    settings(db),
+// Every change to a call stores one event in the same transaction, so the last event and the settings version the panel.
+// SQLite gives each new event the highest rowid plus one: finding the last one reads one row and needs no index.
+// The date tells a new event from a deleted one whose rowid it reuses.
+async function dashboardVersion(config: Settings, last: { row: number; createdAt: number } | undefined) {
+  const text = JSON.stringify([config.scenario, config.reactorPrompt, last?.row, last?.createdAt]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// Null while the panel is still at version `since`. Only a tab that sends `since` receives the version.
+export async function dashboard(db: DrizzleDb, since: string | null): Promise<Dashboard | null> {
+  const rowid = sql<number>`rowid`;
+  // Read before the data: a change stored in between is sent again by the next poll instead of being missed.
+  const [saved, last] = await db.batch([
+    settingsQuery(db),
+    db.select({ row: rowid, createdAt: voiceEvents.createdAt }).from(voiceEvents).orderBy(desc(rowid)).limit(1),
+  ]);
+  const config = toSettings(saved[0]);
+  const version = since === null ? undefined : await dashboardVersion(config, last[0]);
+  if (version !== undefined && version === since) return null;
+  const [calls, counts] = await Promise.all([
     db.select().from(voiceCalls).orderBy(desc(voiceCalls.updatedAt)).limit(50),
     db
       .select({ kind: voiceEvents.kind, count: count() })
@@ -41,7 +66,7 @@ export async function dashboard(db: DrizzleDb): Promise<Dashboard> {
       .groupBy(voiceEvents.kind)
       .orderBy(asc(voiceEvents.kind)),
   ]);
-  return { settings: config, calls: calls.map((row) => summary(row)), counts };
+  return { settings: config, calls: calls.map((row) => summary(row)), counts, version };
 }
 
 export async function findCall(db: DrizzleDb, id: string): Promise<StoredCall> {

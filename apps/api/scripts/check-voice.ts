@@ -12,6 +12,7 @@ import { quickAnswer } from "../src/voice/brain";
 import { handleVoice } from "../src/voice/http";
 import { heardTurns, selectLine } from "../src/voice/models";
 import { relayedMessage } from "../src/voice/policy";
+import { dashboard } from "../src/voice/store";
 
 import type { CallDetail, Dashboard, VoiceCall } from "../src/voice/contracts";
 
@@ -370,6 +371,43 @@ try {
   assert.equal(count("review_approved"), 2);
   assert.equal(count("transfer_requested"), 4);
   assert.equal(count("transferred"), 1);
+  // An open panel sends the version it has: null while it is current, and everything in any other case.
+  const panel = (since: unknown) => ok<Dashboard | null>(call(`dashboard?since=${since}`));
+  const { version, ...rest } = (await panel("")) ?? {};
+  assert.deepEqual(rest, board, "El panel con since perdió datos");
+  assert.ok(version && !("version" in board));
+  assert.equal(await panel(version), null, "Un sondeo sin cambios reenvió el panel");
+  assert.deepEqual(await panel(version.slice(1)), { ...rest, version });
+  // A new call, a change to an old call, and each setting must reach a panel that was current.
+  let held = version;
+  for (const [change, path, body] of [
+    ["llamada nueva", "calls", { id: "latest" }],
+    ["llamada antigua", "calls/latest/events", { eventId: "hangup", kind: "ended" }],
+    ["escenario", "settings", { scenario: "clinic", reactorPrompt: "Habla de usted" }],
+    ["instrucciones", "settings", { scenario: "clinic", reactorPrompt: "Habla de tú" }],
+  ] as const) {
+    await ok(call(path, body));
+    const changed: Dashboard | null = await panel(held);
+    const { version: next, ...data } = changed ?? {};
+    assert.ok(next, `El panel no vio el cambio: ${change}`);
+    assert.deepEqual(data, await ok(call("dashboard")));
+    assert.equal(await panel(next), null);
+    held = next;
+  }
+  // A change stored just before or just after the version is read must not be hidden from the next poll.
+  for (const writeFirst of [true, false]) {
+    const racing = Object.create(db) as typeof db;
+    const write = () => ok(call("calls", { id: `raced-${writeFirst}` }));
+    racing.batch = (async (queries: Parameters<typeof db.batch>[0]) => {
+      if (writeFirst) await write();
+      const rows = await db.batch(queries);
+      if (!writeFirst) await write();
+      return rows;
+    }) as unknown as typeof db.batch;
+    const raced = await dashboard(racing, "");
+    const shown = (await panel(raced?.version)) ?? raced;
+    assert.equal(shown?.calls.length, (await ok<Dashboard>(call("dashboard"))).calls.length, "Se perdió una llamada");
+  }
   for (const id of ["insurance", "decline", "sales", "person", "spoken", "clinic", "staff"]) {
     const detail = await ok<CallDetail>(call(`calls/${id}`));
     console.log(`D1 ${id} (${detail.call.policyVersion}): ${detail.events.map((event) => event.kind).join(" → ")}`);

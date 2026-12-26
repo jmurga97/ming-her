@@ -15,7 +15,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const dashboardQuery = queryOptions({
   queryKey: ["voice", "dashboard"],
-  queryFn: () => request<Dashboard>("dashboard"),
+  // The Worker answers null while nothing has changed since the version this tab sent.
+  queryFn: async ({ client, queryKey }) => {
+    const previous = client.getQueryData<Dashboard>(queryKey);
+    const next = await request<Dashboard | null>(`dashboard?since=${previous?.version ?? ""}`);
+    return (next ?? previous) as Dashboard;
+  },
   refetchInterval: 1000,
 });
 

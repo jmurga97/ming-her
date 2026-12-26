@@ -241,7 +241,8 @@ async function changeSettings(request: Request, services: Services) {
 
 async function dispatch(request: Request, services: Services) {
   const { pathname, searchParams } = new URL(request.url);
-  if (pathname === "/voice/dashboard" && request.method === "GET") return dashboard(services.db);
+  if (pathname === "/voice/dashboard" && request.method === "GET")
+    return dashboard(services.db, searchParams.get("since"));
   if (pathname === "/voice/settings" && request.method === "PUT") return changeSettings(request, services);
   if (pathname === "/voice/calls" && request.method === "POST") {
     const body = await jsonBody(request);

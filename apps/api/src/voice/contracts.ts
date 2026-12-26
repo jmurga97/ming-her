@@ -6,7 +6,13 @@ export type VoiceCall = Omit<StoredCall, "reactorPrompt" | "caseFile">;
 export type VoiceEvent = Omit<typeof voiceEvents.$inferSelect, "requestKey" | "callId">;
 // How much of the agent's previous line reached the caller before this turn.
 export type Delivery = "played" | "interrupted" | "unheard";
-export type Dashboard = { settings: Settings; calls: VoiceCall[]; counts: { kind: string; count: number }[] };
+export type Dashboard = {
+  settings: Settings;
+  calls: VoiceCall[];
+  counts: { kind: string; count: number }[];
+  // Only for a tab that polls with `since`.
+  version?: string;
+};
 export type CallDetail = {
   call: VoiceCall;
   events: VoiceEvent[];
