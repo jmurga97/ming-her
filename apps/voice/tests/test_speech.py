@@ -240,6 +240,24 @@ class SpeechTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await waiting).startswith("la prima"))
             self.assertEqual(stt.heard, said)
 
+    async def test_the_first_words_wait_for_the_listeners_audio(self):
+        for sends_audio in (True, False):
+            with self.subTest(sends_audio=sends_audio):
+                socket = Socket()
+                async with (
+                    asyncio.timeout(10),
+                    conversation(socket, WordlessSTT, tone) as speech,
+                ):
+                    speaking = asyncio.create_task(speech.say("Saludo"))
+                    await asyncio.sleep(0.2)
+                    self.assertEqual(socket.audio, [])
+                    if sends_audio:
+                        socket.audio_in()
+                    await asyncio.sleep(0.1 if sends_audio else 0.5)
+                    self.assertEqual(socket.audio, [bytes(640)])
+                    socket.played(socket.commands[-1]["correlation_id"])
+                    self.assertEqual(await speaking, "played")
+
     async def test_words_from_before_the_connection_interrupt_the_greeting(self):
         socket, stt = Socket(), SlowSTT()
         async with (

@@ -33,6 +33,9 @@ from pipecat.workers.runner import WorkerRunner
 
 from providers import RATE, Synthesizer
 
+# A phone that sends nothing, as when muted, waits this long for the first words.
+FIRST_AUDIO = 0.5
+
 
 class Speech:
     def __init__(self, socket, synthesize: Synthesizer):
@@ -41,6 +44,8 @@ class Speech:
         self.turns = asyncio.Queue()
         # Set once the recognizer listens. The agent can already speak before.
         self.ready = asyncio.Event()
+        # Set by the listener's first audio. Before it, a phone or its NAT can drop ours.
+        self.audio_open = asyncio.Event()
         self.writable = asyncio.Event()
         self.writable.set()
         self.played = asyncio.Event()
@@ -54,8 +59,10 @@ class Speech:
         self.wait_ms = None
 
     async def receive(self, worker):
+        asyncio.get_running_loop().call_later(FIRST_AUDIO, self.audio_open.set)
         async for message in self.socket:
             if message.type == WSMsgType.BINARY:
+                self.audio_open.set()
                 await worker.queue_frame(InputAudioRawFrame(message.data, RATE, 1))
             elif message.type == WSMsgType.TEXT:
                 event = message.json()
@@ -123,6 +130,7 @@ class Speech:
             await self.socket.send_json({"command": "START_MEDIA_BUFFERING"})
             received = False
             async for chunk in self.synthesize(text):
+                await self.audio_open.wait()
                 await self.writable.wait()
                 await self.socket.send_bytes(chunk)
                 received |= bool(chunk)
