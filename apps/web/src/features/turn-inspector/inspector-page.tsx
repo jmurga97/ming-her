@@ -22,8 +22,15 @@ function percentile(values: number[], p: number): string {
   return value === undefined ? "–" : `${value} ms`;
 }
 
+const timeFormat = new Intl.DateTimeFormat("es-ES", {
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 function time(ms: number): string {
-  return new Date(ms).toLocaleString("es-ES", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  return timeFormat.format(ms);
 }
 
 function title(conversation: Conversation): string {
