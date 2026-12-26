@@ -19,11 +19,14 @@ export const dashboardQuery = queryOptions({
   refetchInterval: 1000,
 });
 
+// The Worker refuses every change to a call in one of these states, so there is nothing left to poll for.
+const FINISHED: ReadonlySet<CallDetail["call"]["status"]> = new Set(["ended", "failed", "transferred"]);
+
 export function callQuery(id: string) {
   return queryOptions({
     queryKey: ["voice", "calls", id],
     queryFn: () => request<CallDetail>(`calls/${encodeURIComponent(id)}`),
-    refetchInterval: 1000,
+    refetchInterval: (query) => (query.state.data && FINISHED.has(query.state.data.call.status) ? false : 1000),
   });
 }
 
