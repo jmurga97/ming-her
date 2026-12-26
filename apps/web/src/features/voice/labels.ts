@@ -71,12 +71,15 @@ export function label(value: string) {
   return labels[value] ?? value.replaceAll("_", " ");
 }
 
+// Shared because building a formatter costs far more than using it, and the log formats a time per row.
+const callTimeFormat = new Intl.DateTimeFormat("es-ES", {
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
 export function callTime(ms: number) {
-  return new Date(ms).toLocaleString("es-ES", {
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  return callTimeFormat.format(ms);
 }
