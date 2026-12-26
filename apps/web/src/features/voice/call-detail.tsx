@@ -172,12 +172,15 @@ type VoiceCallProps = { id: string; view: CallView; onViewChange: (view: CallVie
 export function VoiceCall({ id, view, onViewChange }: VoiceCallProps) {
   const query = useQuery(callQuery(id));
   const data = query.data;
-  if (query.isError)
-    return <InlineMessage tone="error" title="No se pudo leer la llamada" message={query.error.message} />;
-  if (!data) return <StatusText label="Cargando llamada" />;
+  // The last data stays under the error: hiding it would lose an unsaved review note.
+  const error = query.isError && (
+    <InlineMessage tone="error" title="No se pudo leer la llamada" message={query.error.message} />
+  );
+  if (!data) return error || <StatusText label="Cargando llamada" />;
   const { call } = data;
   return (
     <>
+      {error}
       <header className="ming-page-header">
         <div className="ming-page-header__title">
           <h1>{scenarios[call.scenario]}</h1>

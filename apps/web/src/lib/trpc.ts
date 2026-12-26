@@ -2,10 +2,16 @@ import { keepPreviousData, QueryClient, queryOptions } from "@tanstack/react-que
 import { createTRPCClient, httpBatchLink } from "@trpc/client";
 import { createTRPCOptionsProxy } from "@trpc/tanstack-react-query";
 
+import { pollFetch } from "./poll-fetch";
+
 import type { AppRouter } from "@ming-her/api/router";
 
-export const queryClient = new QueryClient();
-export const trpcClient = createTRPCClient<AppRouter>({ links: [httpBatchLink({ url: "/trpc" })] });
+// Every query already polls each second. Growing pauses between retries only delay the recovery.
+export const queryClient = new QueryClient({ defaultOptions: { queries: { retryDelay: 1000 } } });
+export const trpcClient = createTRPCClient<AppRouter>({
+  // Every procedure is a read. A mutation would need its own link with the plain fetch.
+  links: [httpBatchLink({ url: "/trpc", fetch: pollFetch })],
+});
 export const trpc = createTRPCOptionsProxy<AppRouter>({ client: trpcClient, queryClient });
 export type RouterContext = { queryClient: QueryClient; trpc: typeof trpc };
 export type LiveData = NonNullable<Awaited<ReturnType<typeof trpcClient.live.query>>>;
