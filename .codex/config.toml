@@ -1,0 +1,3 @@
+# Codex resends the whole conversation on every request, so a long session gets dearer with each step.
+# Compact it here instead of at the model's much larger default.
+model_auto_compact_token_limit = 150000
