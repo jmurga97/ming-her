@@ -6,8 +6,7 @@
       "outputs": ["dist/**", "worker-configuration.d.ts", "src/app/route-tree.gen.ts"]
     },
     "check": {
-      "dependsOn": ["build"],
-      "cache": false
+      "dependsOn": ["build"]
     },
     "dev": {
       "cache": false,
