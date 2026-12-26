@@ -9,7 +9,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 from asterisk import Asterisk
 from calls import Call
 from control import CallRecord
-from providers import STT, aura
+from providers import STT, aura, cached
 
 
 async def serve():
@@ -26,7 +26,7 @@ async def serve():
         sales = os.getenv("SALES_ENDPOINT", "Local/sales@ming-transfer/n")
         if not os.getenv("DEEPGRAM_API_KEY"):
             raise ValueError("Falta DEEPGRAM_API_KEY")
-        tts = aura(http)
+        tts = cached(aura(http))
         stt = os.getenv("DEEPGRAM_STT") or "nova-3"
         if stt not in STT:
             raise ValueError(f"DEEPGRAM_STT debe ser uno de: {', '.join(STT)}")

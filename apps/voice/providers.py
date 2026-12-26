@@ -1,5 +1,6 @@
 """Composition point for a Pipecat streaming STT and a 16 kHz PCM synthesizer."""
 
+import asyncio
 import os
 import re
 from collections.abc import AsyncIterator, Callable
@@ -73,6 +74,37 @@ def aura(http: ClientSession) -> Synthesizer:
                 yield chunk
 
     return synthesize
+
+
+def cached(synthesize: Synthesizer, max_bytes=8_000_000) -> Synthesizer:
+    """Keep the audio of repeated lines, so greetings and notices are synthesized once per process."""
+    # A dict keeps insertion order: the first entry is the one unused for longest.
+    lines: dict[str, list[bytes]] = {}
+    held = 0
+
+    async def replay(text: str):
+        nonlocal held
+        if chunks := lines.get(text):
+            lines[text] = lines.pop(text)
+            for chunk in chunks:
+                # Let the media socket report a full queue between chunks.
+                await asyncio.sleep(0)
+                yield chunk
+            return
+        chunks = []
+        async for chunk in synthesize(text):
+            chunks.append(chunk)
+            yield chunk
+        # Only reached when the whole line arrived: a cut or failed one is not kept.
+        size = sum(map(len, chunks))
+        if not 0 < size <= max_bytes or text in lines:
+            return
+        lines[text] = chunks
+        held += size
+        while held > max_bytes:
+            held -= sum(map(len, lines.pop(next(iter(lines)))))
+
+    return replay
 
 
 # Alternative voice: pass it instead of aura in main.py to compare both.
