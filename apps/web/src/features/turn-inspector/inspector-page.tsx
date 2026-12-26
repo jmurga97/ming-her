@@ -1,8 +1,8 @@
 import { AppShell, InlineMessage, OverviewPanel, SidebarNav, StatusText, Switch } from "@jmurga97/components";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { trpc } from "~/lib/trpc";
+import { liveQuery } from "~/lib/trpc";
 
 import { BraceTree } from "./brace-tree";
 import { Chat, TurnPicker } from "./conversation";
@@ -124,12 +124,7 @@ export function InspectorPage() {
   const [conversationId, setConversationId] = useState<string | undefined>();
   const [turnId, setTurnId] = useState<number | null>(null);
 
-  const query = useQuery(
-    trpc.live.queryOptions(
-      { conversationId: live ? undefined : conversationId },
-      { refetchInterval: 1000, placeholderData: keepPreviousData },
-    ),
-  );
+  const query = useQuery(liveQuery(live ? undefined : conversationId));
   const data = query.data;
   const conversation = data?.conversation ?? null;
   const turns = data?.turns ?? [];

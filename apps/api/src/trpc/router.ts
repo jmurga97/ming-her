@@ -15,14 +15,26 @@ const conversationKey = sql<string>`CASE WHEN ${turns.conversationId} LIKE 'scen
   THEN substr(${turns.conversationId}, 1, 9 + instr(substr(${turns.conversationId}, 11), '-'))
   ELSE ${turns.conversationId} END`;
 
-function liveInput(value: unknown): { conversationId?: string } {
+function liveInput(value: unknown): { conversationId?: string; since?: number } {
   if (value === undefined || value === null) return {};
-  const conversationId = (value as { conversationId?: unknown }).conversationId;
-  if (conversationId === undefined) return {};
+  const { conversationId, since: held } = value as { conversationId?: unknown; since?: unknown };
+  const since = typeof held === "number" ? held : undefined;
+  if (conversationId === undefined) return { since };
   if (typeof conversationId !== "string" || conversationId.length > 200) {
     throw new TRPCError({ code: "BAD_REQUEST", message: "conversationId must be a short string" });
   }
-  return { conversationId };
+  return { conversationId, since };
+}
+
+// Every write to `turns` is an insert or an upsert, and AUTOINCREMENT counts both, so its counter versions the table.
+// Null when it cannot be read: the caller then gets a full answer, never a false "unchanged".
+async function turnsVersion(db: DrizzleDb): Promise<number | null> {
+  try {
+    const row = await db.get<{ seq: number } | undefined>(sql`SELECT seq FROM sqlite_sequence WHERE name = 'turns'`);
+    return row?.seq ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export const appRouter = t.router({
@@ -32,7 +44,11 @@ export const appRouter = t.router({
     return { status: "ok" as const, database: "connected" as const };
   }),
   // Everything the conversation inspector shows, in one round trip; the web polls it every second.
+  // Null while no turn has been written since the version the web already has.
   live: t.procedure.input(liveInput).query(async ({ ctx, input }) => {
+    // Read before the data: a turn written in between is sent again by the next poll instead of being missed.
+    const version = await turnsVersion(ctx.db);
+    if (version !== null && version === input.since) return null;
     const lastAt = sql<number>`max(${turns.createdAt})`.mapWith(Number);
     const groups = await ctx.db
       .select({ id: conversationKey, turns: count(), lastAt })
@@ -58,6 +74,7 @@ export const appRouter = t.router({
       .groupBy(turns.action)
       .orderBy(desc(count()));
     return {
+      version,
       conversations,
       conversation: conversations.find((conversation) => conversation.id === conversationId) ?? null,
       // Without a transformer a Date would arrive as a string; send epoch ms.

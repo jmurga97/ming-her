@@ -1,5 +1,5 @@
 import { voiceCalls, voiceEvents, voiceSettings } from "@ming-her/db/schema";
-import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, inArray, ne } from "drizzle-orm";
 
 import { CLINIC_MIN, SUPERVISOR_MIN } from "./models";
 import { MIN_CONSULT_CONFIDENCE, VoiceError } from "./policy";
@@ -50,13 +50,22 @@ export async function findCall(db: DrizzleDb, id: string): Promise<StoredCall> {
   return call;
 }
 
-export async function callDetail(db: DrizzleDb, id: string): Promise<CallDetail> {
+// Null when the call is still at revision `since`: every change raises it. The join skips the events in that case.
+// eslint-disable-next-line max-params -- Same shape as the other readers plus the revision the tab has.
+export async function callDetail(db: DrizzleDb, id: string, since: number): Promise<CallDetail | null> {
+  const changed = and(eq(voiceCalls.id, id), ne(voiceCalls.revision, since));
   const [calls, events] = await db.batch([
     db.select().from(voiceCalls).where(eq(voiceCalls.id, id)),
-    db.select().from(voiceEvents).where(eq(voiceEvents.callId, id)).orderBy(asc(voiceEvents.revision)),
+    db
+      .select(getTableColumns(voiceEvents))
+      .from(voiceCalls)
+      .innerJoin(voiceEvents, eq(voiceEvents.callId, voiceCalls.id))
+      .where(changed)
+      .orderBy(asc(voiceEvents.revision)),
   ]);
   const call = calls[0];
   if (!call) throw new VoiceError("Llamada desconocida", 404);
+  if (call.revision === since) return null;
   return {
     call: summary(call),
     caseFile: call.caseFile,
